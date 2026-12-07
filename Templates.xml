@@ -1,0 +1,55 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+	<!--
+		Template for the proc icons created by Blizzard's AuraContainer.
+		The game shows the "bar" child only while the proc aura is active
+		(and within the stack range we give it), so everything we draw lives inside it.
+	-->
+	<Frame name="ForeverBuffsAndProcsAuraButtonTemplate" virtual="true">
+		<Frames>
+			<StatusBar parentKey="bar" setAllPoints="true" hidden="true" clipChildren="false" fillStyle="Standard">
+				<BarTexture>
+					<Color r="1" g="1" b="1" a="0"/>
+				</BarTexture>
+				<Frames>
+					<Cooldown parentKey="cooldown" inherits="CooldownFrameTemplate" setAllPoints="true" drawBling="false" drawEdge="false" hideCountdownNumbers="true" reverse="true"/>
+				</Frames>
+				<Layers>
+					<Layer level="BACKGROUND">
+						<!-- Gold disc just larger than the icon: with a round mask it shows as a ring -->
+						<Texture parentKey="ring" file="Interface\Buttons\WHITE8x8" hidden="true">
+							<Anchors>
+								<Anchor point="TOPLEFT" x="-3" y="3"/>
+								<Anchor point="BOTTOMRIGHT" x="3" y="-3"/>
+							</Anchors>
+							<Color r="1" g="0.82" b="0.2" a="1"/>
+							<Animations>
+								<AnimationGroup parentKey="pulse" looping="REPEAT">
+									<Alpha fromAlpha="1" toAlpha="0.35" duration="0.6" order="1"/>
+									<Alpha fromAlpha="0.35" toAlpha="1" duration="0.6" order="2"/>
+								</AnimationGroup>
+							</Animations>
+						</Texture>
+					</Layer>
+					<Layer level="ARTWORK">
+						<Texture parentKey="icon" setAllPoints="true"/>
+					</Layer>
+					<Layer level="OVERLAY">
+						<Texture parentKey="border" file="Interface\Buttons\UI-ActionButton-Border" alphaMode="ADD">
+							<Anchors>
+								<Anchor point="TOPLEFT" x="-14" y="14"/>
+								<Anchor point="BOTTOMRIGHT" x="14" y="-14"/>
+							</Anchors>
+							<Color r="1" g="0.82" b="0.2" a="0.9"/>
+							<Animations>
+								<AnimationGroup parentKey="pulse" looping="REPEAT">
+									<Alpha fromAlpha="0.9" toAlpha="0.35" duration="0.6" order="1"/>
+									<Alpha fromAlpha="0.35" toAlpha="0.9" duration="0.6" order="2"/>
+								</AnimationGroup>
+							</Animations>
+						</Texture>
+					</Layer>
+				</Layers>
+			</StatusBar>
+		</Frames>
+	</Frame>
+</Ui>

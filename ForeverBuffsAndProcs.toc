@@ -1,0 +1,27 @@
+## Interface: 16001
+## Title: ForeverBuffsAndProcs
+## Notes: Clickable reminders for missing class buffs, poisons, imbues, ammo and soul shards, situational trinket swaps, proc alerts, a demon summon button, and XP and reputation bars.
+## Author: Wickedjay
+## Version: 1.8.1
+## SavedVariables: ForeverBuffsAndProcsDB
+## OptionalDeps: Blizzard_AuraContainer
+
+Templates.xml
+Data.lua
+Core.lua
+Skin.lua
+MenuSkins.lua
+Buffs.lua
+Consumables.lua
+Group.lua
+Trinkets.lua
+Reagents.lua
+Procs.lua
+Arcs.lua
+Demons.lua
+Utilities.lua
+Bars.lua
+RunCounters.lua
+Cooldowns.lua
+Sparkles.lua
+Options.lua

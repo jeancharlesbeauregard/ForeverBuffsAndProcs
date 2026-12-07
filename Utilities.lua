@@ -1,0 +1,706 @@
+local ADDON, ns = ...
+
+--[[
+  Utilities:
+  - Flight timer: learns how long each flight-master route takes, then counts down.
+  - Minimap button: opens the options; its tooltip lists your profession cooldowns.
+  - Profession cooldown button: its own icon, glowing, while a cooldown is ready.
+  Nothing here runs every frame except while you're actually flying.
+]]
+
+local function U() return ns.db.utilities end
+
+function ns.FormatDuration(sec)
+    sec = math.max(0, math.floor(sec + 0.5))
+    if sec >= 3600 then
+        return ("%dh %02dm"):format(math.floor(sec / 3600), math.floor(sec % 3600 / 60))
+    end
+    return ("%d:%02d"):format(math.floor(sec / 60), sec % 60)
+end
+
+---------------------------------------------------------------------------
+-- Flight timer
+---------------------------------------------------------------------------
+local flight = { pending = nil, active = false }
+local bar
+local watcher = CreateFrame("Frame")
+local FLIGHT_SAMPLES = 5 -- learned time is an average of the last few flights
+
+local function CurrentNodeName()
+    if NumTaxiNodes and TaxiNodeGetType and TaxiNodeName then
+        for i = 1, NumTaxiNodes() do
+            if TaxiNodeGetType(i) == "CURRENT" then return TaxiNodeName(i) end
+        end
+    end
+end
+
+local function RouteKey(from, to) return from .. " -> " .. to end
+
+local function ShortName(name) return (name or "?"):match("^([^,]+)") or name end
+
+local function CreateFlightBar()
+    bar = CreateFrame("StatusBar", "ForeverBuffsAndProcsFlightBar", ns.flightAnchor, "BackdropTemplate")
+    bar:SetAllPoints(ns.flightAnchor)
+    bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetStatusBarColor(0.25, 0.6, 1)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+    bar:SetBackdropColor(0, 0, 0, 0.6)
+    bar:SetBackdropBorderColor(0, 0, 0, 1)
+    bar.left = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.left:SetPoint("LEFT", 6, 0)
+    bar.left:SetPoint("RIGHT", -60, 0) -- room for the time, also with bigger text
+    bar.left:SetJustifyH("LEFT")
+    bar.left:SetWordWrap(false)
+    bar.right = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.right:SetPoint("RIGHT", -6, 0)
+    bar:Hide()
+end
+
+local function UpdateBar()
+    local elapsed = GetTime() - flight.start
+    if flight.learned then
+        local left = flight.learned - elapsed
+        bar:SetValue(math.min(elapsed / flight.learned, 1))
+        bar.right:SetText(left > 0 and ns.FormatDuration(left) or "landing")
+    else
+        bar:SetValue(0)
+        bar.right:SetText(ns.FormatDuration(elapsed) .. "|cff999999 new|r")
+    end
+end
+
+local function FinishFlight()
+    local duration = GetTime() - flight.start
+    if flight.route and not flight.early and duration > 5 then
+        local rec = ns.root.flights[flight.route]
+        if rec then
+            local n = math.min(rec.n, FLIGHT_SAMPLES - 1)
+            rec.t = (rec.t * n + duration) / (n + 1)
+            rec.n = n + 1
+        else
+            ns.root.flights[flight.route] = { t = duration, n = 1 }
+        end
+    end
+    flight.active, flight.route, flight.early, flight.learned = false, nil, nil, nil
+    bar:Hide()
+end
+
+local tick = 0
+watcher:SetScript("OnUpdate", function(self, elapsed)
+    tick = tick + elapsed
+    if tick < 0.1 then return end
+    tick = 0
+    if flight.pending then
+        if UnitOnTaxi("player") then
+            local p = flight.pending
+            flight.pending = nil
+            flight.active, flight.start = true, GetTime()
+            flight.route = RouteKey(p.from, p.to)
+            local rec = ns.root.flights[flight.route]
+            flight.learned = rec and rec.t or nil
+            bar.left:SetText(ShortName(p.to))
+            bar:Show()
+        elseif GetTime() - flight.pending.time > 10 then
+            flight.pending = nil -- the flight never started
+        end
+    end
+    if flight.active then
+        if UnitOnTaxi("player") then UpdateBar() else FinishFlight() end
+    end
+    if not flight.pending and not flight.active then self:Hide() end -- idle: no more updates
+end)
+watcher:Hide()
+
+local function InitFlight()
+    CreateFlightBar()
+    if TakeTaxiNode then
+        hooksecurefunc("TakeTaxiNode", function(index)
+            if not ns.db or not U().flight then return end
+            local to = TaxiNodeName and TaxiNodeName(index)
+            local from = CurrentNodeName()
+            if to and from then
+                flight.pending = { from = from, to = to, time = GetTime() }
+                watcher:Show()
+            end
+        end)
+    end
+    if TaxiRequestEarlyLanding then
+        hooksecurefunc("TaxiRequestEarlyLanding", function() flight.early = true end)
+    end
+    -- The list beside the flight map
+    local tf = CreateFrame("Frame")
+    pcall(tf.RegisterEvent, tf, "TAXIMAP_OPENED")
+    pcall(tf.RegisterEvent, tf, "TAXIMAP_CLOSED")
+    tf:SetScript("OnEvent", function(_, event)
+        if event == "TAXIMAP_OPENED" then
+            if C_Timer then C_Timer.After(0, ns.ShowFlightMasterList) else ns.ShowFlightMasterList() end
+        else
+            ns.HideFlightMasterList()
+        end
+    end)
+end
+
+function ns.FlightRouteCount()
+    local n = 0
+    for _ in pairs(ns.root.flights) do n = n + 1 end
+    return n
+end
+
+function ns.ForgetFlights()
+    wipe(ns.root.flights)
+    ns.Print("Forgot all learned flight times.")
+    if ns.RefreshOptions then ns.RefreshOptions() end
+    if ns.RefreshRouteWindow then ns.RefreshRouteWindow() end
+end
+
+-- Every timed route: { from, to, t, n }, sorted by start then destination
+function ns.LearnedRoutes()
+    local list = {}
+    for key, rec in pairs(ns.root.flights) do
+        local from, to = key:match("^(.-) %-> (.+)$")
+        if from and type(rec) == "table" and rec.t then
+            list[#list + 1] = { from = from, to = to, t = rec.t, n = rec.n or 1 }
+        end
+    end
+    table.sort(list, function(a, b) if a.from ~= b.from then return a.from < b.from end return a.to < b.to end)
+    return list
+end
+
+---------------------------------------------------------------------------
+-- Learned routes window (/fbp flights, or Utilities > Flight timer > Learned routes)
+---------------------------------------------------------------------------
+local routeWin
+local ROW_H, ROWS = 16, 22
+
+local function MakeRouteWindow()
+    local w = CreateFrame("Frame", "ForeverBuffsAndProcsRoutes", UIParent, "BasicFrameTemplateWithInset")
+    w:SetSize(440, 470)
+    w:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+    w:SetFrameStrata("DIALOG")
+    w:SetClampedToScreen(true)
+    w:EnableMouse(true)
+    w:SetMovable(true)
+    w:RegisterForDrag("LeftButton")
+    w:SetScript("OnDragStart", w.StartMoving)
+    w:SetScript("OnDragStop", w.StopMovingOrSizing)
+    w.title = w:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    w.title:SetPoint("TOP", w, "TOP", 0, -5)
+    local fl = w:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    fl:SetPoint("TOPLEFT", 14, -34)
+    fl:SetText("Filter:")
+    local box = CreateFrame("EditBox", nil, w, "InputBoxTemplate")
+    box:SetSize(200, 20)
+    box:SetPoint("LEFT", fl, "RIGHT", 10, 0)
+    box:SetAutoFocus(false)
+    box:SetScript("OnTextChanged", function() w.offset = 0; ns.RefreshRouteWindow() end)
+    box:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+    w.filter = box
+    w.note = w:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    w.note:SetPoint("BOTTOMLEFT", 14, 12)
+    w.note:SetWidth(410)
+    w.note:SetJustifyH("LEFT")
+    w.note:SetText("")
+    w.note:Hide() -- 1.7.0: no explanatory text in the menus
+    w.rows = {}
+    for i = 1, ROWS do
+        local left = w:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        left:SetPoint("TOPLEFT", 16, -62 - (i - 1) * ROW_H)
+        left:SetWidth(320)
+        left:SetJustifyH("LEFT")
+        local right = w:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        right:SetPoint("TOPRIGHT", -16, -62 - (i - 1) * ROW_H)
+        right:SetJustifyH("RIGHT")
+        w.rows[i] = { left = left, right = right }
+    end
+    w.offset = 0
+    w:EnableMouseWheel(true)
+    w:SetScript("OnMouseWheel", function(self, delta)
+        self.offset = math.max(0, math.min((self.total or 0) - ROWS, self.offset - delta * 3))
+        ns.RefreshRouteWindow()
+    end)
+    if UISpecialFrames then table.insert(UISpecialFrames, "ForeverBuffsAndProcsRoutes") end
+    -- Solid backing (1.3.1), so the game world doesn't show through the list. Painted after the
+    -- menu skin, because ElvUI's frame skinning wipes the textures a frame owns.
+    local solid = w:CreateTexture(nil, "BACKGROUND", nil, -8)
+    solid:SetPoint("TOPLEFT", 2, -2)
+    solid:SetPoint("BOTTOMRIGHT", -2, 2)
+    rawset(solid, "fbpOwn", true)
+    w.solid = solid
+    if ns.SkinMenu then pcall(ns.SkinMenu, w) end
+    local skin = ns.MenuSkin and ns.MenuSkin()
+    local c = skin and skin.flat and skin.window or { 0.05, 0.05, 0.05 }
+    solid:SetColorTexture(c[1], c[2], c[3], 1)
+    solid:SetAlpha(1)
+    solid:Show()
+    w:Hide()
+    return w
+end
+
+-- Lines: a gold header per starting point, then its destinations with time and flight count
+local function RouteLines(filter)
+    local lines, lastFrom = {}, nil
+    filter = (filter or ""):lower()
+    local count = 0
+    for _, r in ipairs(ns.LearnedRoutes()) do
+        if filter == "" or r.from:lower():find(filter, 1, true) or r.to:lower():find(filter, 1, true) then
+            count = count + 1
+            if r.from ~= lastFrom then
+                lines[#lines + 1] = { left = "|cffffd100" .. r.from .. "|r", right = "" }
+                lastFrom = r.from
+            end
+            lines[#lines + 1] = { left = "    to " .. r.to,
+                right = ns.FormatDuration(r.t) .. " |cff888888(" .. r.n .. (r.n == 1 and " flight" or " flights") .. ")|r" }
+        end
+    end
+    return lines, count
+end
+ns.RouteLines = RouteLines
+
+function ns.RefreshRouteWindow()
+    if not routeWin or not routeWin:IsShown() then return end
+    local lines, count = RouteLines(routeWin.filter:GetText())
+    routeWin.total = #lines
+    routeWin.offset = math.max(0, math.min(routeWin.offset, #lines - ROWS))
+    routeWin.title:SetText("Learned flight routes (" .. ns.FlightRouteCount() .. ")")
+    for i, row in ipairs(routeWin.rows) do
+        local l = lines[i + routeWin.offset]
+        row.left:SetText(l and l.left or (i == 1 and count == 0 and "|cff888888No timed routes" ..
+            (routeWin.filter:GetText() ~= "" and " match." or " yet. Fly a route once to time it.") .. "|r" or ""))
+        row.right:SetText(l and l.right or "")
+    end
+end
+
+function ns.ToggleRouteWindow()
+    routeWin = routeWin or MakeRouteWindow()
+    if routeWin:IsShown() then routeWin:Hide() return end
+    routeWin.offset = 0
+    routeWin:Show()
+    ns.RefreshRouteWindow()
+end
+function ns.RouteWindow() return routeWin end
+
+---------------------------------------------------------------------------
+-- At a flight master: which routes from here are timed (green = not yet, worth flying for data)
+---------------------------------------------------------------------------
+local masterPanel
+
+local function DestinationsHere()
+    local here, list = nil, {}
+    if not (NumTaxiNodes and TaxiNodeGetType and TaxiNodeName) then return nil, list end
+    for i = 1, NumTaxiNodes() do
+        local kind = TaxiNodeGetType(i)
+        if kind == "CURRENT" then here = TaxiNodeName(i)
+        elseif kind == "REACHABLE" then list[#list + 1] = TaxiNodeName(i) end
+    end
+    local out = {}
+    for _, to in ipairs(list) do
+        local rec = here and ns.root.flights[RouteKey(here, to)]
+        out[#out + 1] = { to = to, t = rec and rec.t }
+    end
+    -- not timed first, then by name
+    table.sort(out, function(a, b)
+        if (a.t == nil) ~= (b.t == nil) then return a.t == nil end
+        return a.to < b.to
+    end)
+    return here, out
+end
+ns.FlightDestinationsHere = DestinationsHere
+
+function ns.ShowFlightMasterList()
+    if not ns.db or not U().flight or not U().flightMasterList then
+        if masterPanel then masterPanel:Hide() end
+        return
+    end
+    local here, dests = DestinationsHere()
+    if not here or #dests == 0 then return end
+    if not masterPanel then
+        masterPanel = CreateFrame("Frame", "ForeverBuffsAndProcsFlightMasterList", UIParent, "BackdropTemplate")
+        masterPanel:SetFrameStrata("DIALOG")
+        masterPanel:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+        masterPanel:SetBackdropColor(0.05, 0.05, 0.05, 0.9)
+        masterPanel:SetBackdropBorderColor(0, 0, 0, 1)
+        masterPanel.title = masterPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        masterPanel.title:SetPoint("TOPLEFT", 8, -6)
+        masterPanel.text = masterPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        masterPanel.text:SetPoint("TOPLEFT", 8, -24)
+        masterPanel.text:SetJustifyH("LEFT")
+        masterPanel.text:SetSpacing(2)
+    end
+    local untimed, lines = 0, {}
+    for _, d in ipairs(dests) do
+        if d.t then
+            lines[#lines + 1] = "|cff999999" .. ShortName(d.to) .. "  " .. ns.FormatDuration(d.t) .. "|r"
+        else
+            untimed = untimed + 1
+            lines[#lines + 1] = "|cff55ff55" .. ShortName(d.to) .. "  (not timed yet)|r"
+        end
+    end
+    masterPanel.title:SetText("Flight times from " .. ShortName(here) .. ": " .. untimed .. " to learn")
+    masterPanel.text:SetText(table.concat(lines, "\n"))
+    masterPanel:SetSize(260, 32 + #lines * 14)
+    masterPanel:ClearAllPoints()
+    local map = (TaxiFrame and TaxiFrame.IsShown and TaxiFrame:IsShown() and TaxiFrame)
+        or (FlightMapFrame and FlightMapFrame.IsShown and FlightMapFrame:IsShown() and FlightMapFrame)
+    if map then masterPanel:SetPoint("TOPLEFT", map, "TOPRIGHT", 4, 0)
+    else masterPanel:SetPoint("LEFT", UIParent, "CENTER", 220, 0) end
+    if ns.ApplyMenuFont then ns.ApplyMenuFont(masterPanel) end
+    masterPanel:Show()
+end
+
+function ns.HideFlightMasterList() if masterPanel then masterPanel:Hide() end end
+function ns.FlightMasterPanel() return masterPanel end
+
+-- Shown while positions are unlocked, so the bar can be placed
+function ns.UpdateFlightPreview()
+    if not bar or flight.active then return end
+    if ns.unlocked and U().flight then
+        bar.left:SetText("Flight timer")
+        bar.right:SetText("1:23")
+        bar:SetValue(0.4)
+        bar:Show()
+    else
+        bar:Hide()
+    end
+end
+
+function ns.DescribeFlight()
+    if flight.active then
+        return ("flying %s, %s learned"):format(flight.route or "?", flight.learned and ns.FormatDuration(flight.learned) or "not")
+    end
+    return ("not flying, %d routes learned"):format(ns.FlightRouteCount())
+end
+
+---------------------------------------------------------------------------
+-- Profession cooldowns
+---------------------------------------------------------------------------
+local function CharData()
+    local c = ns.root.chars[ns.charKey]
+    if not c then
+        c = { seen = {}, expiry = {} }
+        ns.root.chars[ns.charKey] = c
+    end
+    return c
+end
+
+local function EntrySpells(entry)
+    return entry.spells or (entry.spell and { entry.spell }) or {}
+end
+
+function ns.IsTradeCDLearned(entry)
+    if entry.item then return C_Item.GetItemCount(entry.item) > 0 end
+    if CharData().seen[entry.key] then return true end
+    for _, id in ipairs(EntrySpells(entry)) do
+        if IsPlayerSpell and IsPlayerSpell(id) then return true end
+    end
+    return false
+end
+
+function ns.IsTradeCDTracked(key)
+    local v = U().cds[key]
+    if v ~= nil then return v end
+    for _, e in ipairs(ns.TRADE_CDS) do
+        if e.key == key then return e.default ~= false end
+    end
+    return true
+end
+
+function ns.SetTradeCDTracked(key, on)
+    U().cds[key] = on and true or false
+    ns.UpdateTradeCooldowns()
+end
+
+-- Seconds until ready (0 = ready).
+-- 1. The game's own cooldown, when it reports one (exact).
+-- 2. Otherwise the end time saved when you last crafted it on this character.
+local function GameRemaining(entry)
+    local now = GetTime()
+    if entry.item then
+        local start, duration = C_Container.GetItemCooldown(entry.item)
+        if start and duration and duration > 2 then return start + duration - now end
+        return 0
+    end
+    local best = 0
+    for _, id in ipairs(EntrySpells(entry)) do
+        local info = C_Spell.GetSpellCooldown(id)
+        if info and info.duration and not ns.IsSecret(info.duration) and info.duration > 2 then
+            local left = info.startTime + info.duration - now
+            -- grouped transmutes share one cooldown: take the longest that's running
+            if left > best then best = left end
+        end
+    end
+    return best
+end
+
+function ns.TradeCDRemaining(entry)
+    local left = GameRemaining(entry)
+    if left > 0 then return left end
+    local saved = CharData().expiry[entry.key]
+    if saved and saved > time() then return saved - time() end
+    return 0
+end
+
+-- Remember crafts made on this character (learned + when the cooldown ends)
+local function OnCraftSucceeded(spellID)
+    if ns.IsSecret(spellID) then return end
+    for _, entry in ipairs(ns.TRADE_CDS) do
+        for _, id in ipairs(EntrySpells(entry)) do
+            if id == spellID then
+                local c = CharData()
+                c.seen[entry.key] = true
+                c.expiry[entry.key] = time() + entry.hours * 3600
+                C_Timer.After(1, ns.UpdateTradeCooldowns)
+                return
+            end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Minimap button
+---------------------------------------------------------------------------
+local mm
+
+local function PositionMinimapButton()
+    local angle = math.rad(U().minimapAngle or 225)
+    local radius = (Minimap:GetWidth() / 2) + 5
+    mm:ClearAllPoints()
+    mm:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+local function MinimapTooltip(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("ForeverBuffsAndProcs")
+    local any = false
+    for _, entry in ipairs(ns.TRADE_CDS) do
+        if ns.IsTradeCDLearned(entry) and ns.IsTradeCDTracked(entry.key) then
+            any = true
+            local left = ns.TradeCDRemaining(entry)
+            if left <= 0 then
+                GameTooltip:AddDoubleLine(ns.TradeCDName(entry), "Ready", 1, 1, 1, 0.3, 1, 0.3)
+            else
+                GameTooltip:AddDoubleLine(ns.TradeCDName(entry), ns.FormatDuration(left), 1, 1, 1, 1, 0.82, 0)
+            end
+        end
+    end
+    if not any then GameTooltip:AddLine("No profession cooldowns learned.", 0.6, 0.6, 0.6) end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Left-click: options   Right-click: utilities", 0.3, 1, 0.3)
+    GameTooltip:AddLine("Drag to move around the minimap", 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+end
+
+local function CreateMinimapButton()
+    mm = CreateFrame("Button", "ForeverBuffsAndProcsMinimapButton", Minimap)
+    mm:SetSize(31, 31)
+    mm:SetFrameStrata("MEDIUM")
+    mm:SetFrameLevel(8)
+    mm:RegisterForClicks("AnyUp")
+    mm:RegisterForDrag("LeftButton")
+    mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    local bg = mm:CreateTexture(nil, "BACKGROUND")
+    mm.bg = bg
+    bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    bg:SetSize(20, 20)
+    bg:SetPoint("TOPLEFT", 7, -5)
+    mm.icon = mm:CreateTexture(nil, "ARTWORK")
+    mm.icon:SetTexture(ns.MINIMAP_ICON)
+    mm.icon:SetSize(17, 17)
+    mm.icon:SetPoint("TOPLEFT", 7, -6)
+    local border = mm:CreateTexture(nil, "OVERLAY")
+    mm.ring = border
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    border:SetSize(53, 53)
+    border:SetPoint("TOPLEFT")
+
+    mm:SetScript("OnEnter", MinimapTooltip)
+    mm:SetScript("OnLeave", GameTooltip_Hide)
+    mm:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then ns.ShowOptionsPage("utilities") else ns.ToggleOptions() end
+    end)
+    mm:SetScript("OnDragStart", function(self)
+        self:SetScript("OnUpdate", function()
+            local mx, my = Minimap:GetCenter()
+            local cx, cy = GetCursorPosition()
+            local scale = Minimap:GetEffectiveScale()
+            U().minimapAngle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
+            PositionMinimapButton()
+        end)
+    end)
+    mm:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+end
+
+function ns.UpdateTradeCooldowns()
+    if not mm or not ns.db then return end
+    -- (also updates the profession cooldown button, at the end)
+    mm:SetShown(U().minimap)
+    PositionMinimapButton()
+    local ready = false
+    for _, entry in ipairs(ns.TRADE_CDS) do
+        if ns.IsTradeCDTracked(entry.key) and ns.IsTradeCDLearned(entry) and ns.TradeCDRemaining(entry) <= 0 then
+            ready = true
+            break
+        end
+    end
+    ns.tradeCDReady = ready -- (no minimap glow since 1.1.5: the profession cooldown button shows it)
+    ns.UpdateTradeButton()
+end
+
+function ns.TradeCDName(entry)
+    if entry.label then return entry.label end
+    if entry.item then return C_Item.GetItemNameByID(entry.item) or entry.fallback end
+    return ns.SpellName(EntrySpells(entry)[1]) or entry.fallback
+end
+
+function ns.TradeCDIcon(entry)
+    if entry.item then return C_Item.GetItemIconByID(entry.item) end
+    return ns.SpellTexture(EntrySpells(entry)[1])
+end
+
+---------------------------------------------------------------------------
+-- Profession cooldown button (1.1.0): an icon of its own while a cooldown is ready
+---------------------------------------------------------------------------
+local cdButton
+
+-- Tracked, learned and ready, in Data.lua order
+local function ReadyEntries()
+    local list = {}
+    for _, entry in ipairs(ns.TRADE_CDS) do
+        if ns.IsTradeCDTracked(entry.key) and ns.IsTradeCDLearned(entry) and ns.TradeCDRemaining(entry) <= 0 then
+            list[#list + 1] = entry
+        end
+    end
+    return list
+end
+ns.ReadyTradeCDs = ReadyEntries
+
+-- What a click does: /cast the craft (the usual "/cast Transmute: Arcanite" macro), /use an item
+local function CastAction(entry)
+    if entry.item then return "/use item:" .. entry.item, nil, entry.item end
+    for _, id in ipairs(EntrySpells(entry)) do
+        if IsPlayerSpell and IsPlayerSpell(id) then
+            local name = ns.SpellName(id)
+            if name then return "/cast " .. name, id end
+        end
+    end
+end
+
+-- A wide gold glow that pulses: hard to miss
+local function AddReadyGlow(b)
+    local g = CreateFrame("Frame", nil, b)
+    g:SetAllPoints()
+    g:SetFrameLevel((b:GetFrameLevel() or 1) + 3)
+    local outer = g:CreateTexture(nil, "OVERLAY")
+    outer:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    outer:SetBlendMode("ADD")
+    outer:SetVertexColor(1, 0.78, 0.1, 1)
+    outer:SetPoint("TOPLEFT", -18, 18)
+    outer:SetPoint("BOTTOMRIGHT", 18, -18)
+    local inner = g:CreateTexture(nil, "OVERLAY")
+    inner:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    inner:SetBlendMode("ADD")
+    inner:SetVertexColor(1, 1, 0.55, 1)
+    inner:SetPoint("TOPLEFT", -9, 9)
+    inner:SetPoint("BOTTOMRIGHT", 9, -9)
+    g:Hide()
+    local anim = g:CreateAnimationGroup()
+    anim:SetLooping("BOUNCE")
+    local fade = anim:CreateAnimation("Alpha")
+    fade:SetFromAlpha(1)
+    fade:SetToAlpha(0.15)
+    fade:SetDuration(0.5)
+    b.readyGlow, b.readyAnim = g, anim
+end
+
+function ns.UpdateTradeButton()
+    if not cdButton or not ns.db then return end
+    ns.RunOutOfCombat("tradeButton", function()
+        local size = ns.IconSize("trade")
+        ns.tradeAnchor:SetSize(size, size)
+        cdButton:SetSize(size, size)
+        cdButton:ClearAllPoints()
+        cdButton:SetPoint("CENTER", ns.tradeAnchor, "CENTER")
+        local on = U().cdButton
+        local ready = on and ReadyEntries() or {}
+        local e = ready[1]
+        if not e and not (on and ns.unlocked) then
+            cdButton.readyAnim:Stop(); cdButton.readyGlow:Hide()
+            cdButton:Hide()
+            return
+        end
+        local need
+        if e then
+            local macro, spellID, itemID = CastAction(e)
+            local others = {}
+            for i = 2, #ready do others[#others + 1] = ns.TradeCDName(ready[i]) end
+            local tip = macro and ("Ready! Click to make it now.") or "Ready! Open your profession to make it."
+            if #others > 0 then tip = tip .. "\nAlso ready: " .. table.concat(others, ", ") end
+            need = {
+                macro = macro, info = (not macro) or nil, spellID = spellID, itemID = itemID,
+                texture = ns.TradeCDIcon(e) or ns.MINIMAP_ICON,
+                count = #ready > 1 and #ready or nil,
+                label = "|cff55ff55Ready|r", tip = tip, key = "trade_" .. e.key,
+            }
+        else -- moving frames: a preview so the box can be placed
+            need = { info = true, texture = ns.MINIMAP_ICON, tip = "Profession cooldowns (shows when one is ready)" }
+        end
+        ns.ApplyReminderButton(cdButton, need)
+        cdButton.border:SetAlpha(0) -- not "missing": the gold glow says ready
+        cdButton.icon:SetDesaturated(not e)
+        cdButton.readyEntry = e
+        local glow = e and U().cdButtonGlow
+        cdButton.readyGlow:SetShown(glow and true or false)
+        if glow then cdButton.readyAnim:Play() else cdButton.readyAnim:Stop() end
+    end)
+end
+
+function ns.DescribeTradeButton()
+    if not U().cdButton then return "off" end
+    local ready = ReadyEntries()
+    if #ready == 0 then return "hidden (nothing ready)" end
+    local names = {}
+    for _, e in ipairs(ready) do names[#names + 1] = ns.TradeCDName(e) end
+    return "SHOW " .. table.concat(names, ", ") .. (CastAction(ready[1]) and "" or " (no click: spell not found)")
+end
+
+---------------------------------------------------------------------------
+-- Setup and events
+---------------------------------------------------------------------------
+local ev = CreateFrame("Frame")
+ev:SetScript("OnEvent", function(_, event, unit, _, spellID)
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
+        OnCraftSucceeded(spellID)
+    elseif not InCombatLockdown() then
+        ns.UpdateTradeCooldowns() -- cooldown / bag changes, out of combat only
+    end
+end)
+
+function ns.InitUtilities()
+    InitFlight()
+    CreateMinimapButton()
+    cdButton = ns.CreateReminderButton("ForeverBuffsAndProcsTradeCDButton", ns.tradeAnchor)
+    AddReadyGlow(cdButton)
+    ns.tradeButtons = { cdButton }
+    ns.tradeCDButton = cdButton
+    if ns.SkinIconButton then ns.SkinIconButton(cdButton) end
+    if RegisterStateDriver then RegisterStateDriver(ns.tradeAnchor, "visibility", "[combat][@player,dead] hide; show") end
+    ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+    ev:RegisterEvent("BAG_UPDATE_COOLDOWN")
+    ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+    pcall(ev.RegisterEvent, ev, "TRADE_SKILL_SHOW")
+    -- Cooldowns run out without any event: check now and then (cheap, out of combat only)
+    C_Timer.NewTicker(30, function()
+        if not InCombatLockdown() then ns.UpdateTradeCooldowns() end
+    end)
+    ns.UpdateTradeCooldowns()
+end
+
+function ns.DescribeTradeCooldowns()
+    local parts = {}
+    for _, entry in ipairs(ns.TRADE_CDS) do
+        if ns.IsTradeCDLearned(entry) then
+            local left = ns.TradeCDRemaining(entry)
+            parts[#parts + 1] = ns.TradeCDName(entry) .. "=" .. (left <= 0 and "ready" or ns.FormatDuration(left))
+        end
+    end
+    return #parts > 0 and table.concat(parts, ", ") or "none learned"
+end
