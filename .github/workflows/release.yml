@@ -29,6 +29,7 @@ jobs:
         uses: SethCohen/github-releases-to-discord@v1
         with:
           webhook_url: ${{ secrets.DISCORD_WEBHOOK }}
+          release_name: "v1.8.1"
           username: "ForeverBuffsAndProcs Releases"
           custom_html_url: "https://www.curseforge.com/wow/addons/foreverbuffsandprocs"
           footer_title: "Download on CurseForge"
