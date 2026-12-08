@@ -36,6 +36,7 @@ local DEFAULTS = {
         flight = true,         -- flight timer
         flightMasterList = true, -- at a flight master, list which routes from there are timed
         minimap = true,        -- minimap button
+        versionCheck = true,   -- tell me when a newer version is out (heard from guild and group)
         minimapRing = true,    -- ...classic gold ring in every style (off: Minimal gets a thin dark edge)
         minimapAngle = 225,
         cds = {},              -- [cooldownKey] = tracked or not
@@ -102,6 +103,7 @@ local DEFAULTS = {
         show = {},             -- [reagentKey] = on or off (on by default)
         warn = {},             -- [reagentKey] = warn below (missing = Data.lua default)
         keep = {},             -- [reagentKey] = restock target (missing = Data.lua default)
+        custom = {},           -- items tracked by ID (Supplies > Items, 1.8.2): { { id, warn, keep }, ... }
         restock = false,       -- buy reagents from vendors (off by default)
         maxSpend = 10,         -- ...but never more than this many gold per visit
     },
@@ -119,6 +121,11 @@ local DEFAULTS = {
         show = {},             -- [key] = on or off; missing means the Data.lua default
         tankNames = "",        -- backup for Thorns when nobody is marked as tank
         previewFrames = true,  -- fake unit frames while previewing (1.2.0); previewPos = where it was dragged
+        soulstone = {          -- Warlock: keep your Soulstone on someone in the group (1.8.2)
+            enabled = true,
+            instancesOnly = false, -- only in dungeons and raids
+            names = "",            -- who gets it first (names, separated by commas); then a healer, then you
+        },
         blessings = {          -- [blessing key][CLASS] = true: that class gets that Blessing from you
             bless_might = { WARRIOR = true, ROGUE = true, HUNTER = true },
             bless_wisdom = { PALADIN = true, PRIEST = true, SHAMAN = true, MAGE = true, WARLOCK = true, DRUID = true },
@@ -1175,6 +1182,7 @@ f:SetScript("OnEvent", function(self, event, ...)
         Step(ns.InitBars)
         Step(ns.InitRunCounters)
         Step(ns.InitCooldowns)
+        Step(ns.InitVersionCheck)
         Step(ns.RunOutOfCombat, "procinit", ns.InitProcs)
         Step(ns.ApplyProcSounds)
         Step(ns.ApplyStyle)

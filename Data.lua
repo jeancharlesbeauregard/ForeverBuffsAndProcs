@@ -570,7 +570,22 @@ ns.GROUP_BUFFS = {
     },
 }
 -- Classes that get a Group buffs sub-tab, in order
-ns.GROUP_BUFF_CLASSES = { "PALADIN", "PRIEST", "MAGE", "DRUID" }
+ns.GROUP_BUFF_CLASSES = { "PALADIN", "PRIEST", "MAGE", "DRUID", "WARLOCK" }
+
+-- Warlock Soulstone in groups (Group buffs > Warlock, 1.8.2): keep your Soulstone on someone.
+-- Your stone on anyone counts; when it's missing (or running low), one icon in the buff row puts it
+-- on the first of: the names you typed, a healer (role, else a healing class), yourself.
+--   buffs = the buff on the stoned player (any rank; spaces, hyphens and case ignored)
+--   items = soulstones, best first; itemWord = fallback (any bag item with this in its name)
+--   create = Create Soulstone ranks, best first (the best one you know makes a new stone)
+ns.SOULSTONE = {
+    buffs = { "Soulstone Resurrection" },
+    items = { 16896, 16895, 16893, 16892, 5232 },      -- Major, Greater, Soulstone, Lesser, Minor
+    itemWord = "Soulstone",
+    create = { 20757, 20756, 20755, 20752, 693 },      -- Create Soulstone (Major ... Minor)
+    healers = { "PRIEST", "PALADIN", "SHAMAN", "DRUID" }, -- by class when nobody has the healer role
+    icon = 136210,                                      -- Spell_Shadow_SoulGem
+}
 
 -- Paladin Blessings per class. Rows come from ns.BUFFS.PALADIN (the bless_* keys); `group` there is
 -- the Greater Blessing, which needs a Symbol of Kings and reaches every party member of that class.
@@ -714,6 +729,8 @@ ns.CONSUMABLE_SLOTS = {
 ---------------------------------------------------------------------------
 -- Donation page shown (copyable) by the Donate button. Empty = "coming soon".
 ns.DONATE_URL = "https://ko-fi.com/wickedjay"
+-- Discord server shown (copyable) by the Support button (1.8.2). Empty = "coming soon".
+ns.DISCORD_URL = "https://discord.gg/spQzeSDYmq"
 
 -- Credits (options header > Credits). One line each: what, by whom, and where it's from.
 ns.CREDITS = {
@@ -723,6 +740,13 @@ ns.CREDITS = {
 
 -- What's New: newest first. Each version keeps a short list of plain-language notes.
 ns.CHANGELOG = {
+    { version = "1.8.2", notes = {
+        "Track any item by its ID (Supplies > Items), for any class: Packets of Tharlendris Seeds, Un'Goro Soil and so on. Each one shows with your supplies when you're low, with its own Warn below and Keep amounts (restocking buys it only when Keep is above 0).",
+        "Soulstone reminder for Warlocks in a group (Group buffs > Warlock): an icon when your Soulstone isn't on anyone or is running out. The click puts it on the names you typed, else a healer, else you, and creates a soulstone first if you have none. Option: only in dungeons and raids.",
+        "New Support button at the top of the options window, with the Discord link ready to copy.",
+        "Tells you when a newer version is out: copies of the addon in your guild and group share their version (General > Updates).",
+        "Fix: the profession cooldown button didn't craft Mooncloth. It now casts the craft directly (the old /cast tried to use the Mooncloth item of the same name).",
+    } },
     { version = "1.8.1", notes = {
         "Dungeon item counters for more dungeons (Dungeons tab, all on): Blackrock Depths (Relic Coffer Keys, Prison Cell Key, Shadowforge Torches, Ironfel), Dire Maul North (Gordok keys, Ogre Tannin), Scholomance (Viewing Room Key), Stratholme (Postbox Keys), Uldaman (Shaft of Tsol, Gni'kiv Medallion), Gnomeregan (Grime-Encrusted Objects), Shaper's Terrace (Power Crystals) and The Barrow Deeps (Brooch of the Wardens fragments).",
         "One icon per item in a row; hover one to see who looted how many this run. Items without a set amount just count up.",

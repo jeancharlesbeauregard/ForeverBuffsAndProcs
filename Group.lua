@@ -11,6 +11,7 @@ local ADDON, ns = ...
     Priest, Mage, Druid buffs: your party (party1-4, which in a raid is your subgroup), plus pets if on.
     Paladin Blessings: the whole raid when in one (a Greater Blessing reaches every raid member of
     that class), otherwise your party. One Blessing per class, set in the Blessing grid.
+    Warlock Soulstone (1.8.2): anyone in the raid or party, or you. One stone: yours on anyone counts.
 
   Preview: a fake party (tank, healer, 2 DPS) or a fake 40-player raid with every class of your
   faction, to set things up before a real group. Clicking a preview icon pretends to cast: it marks
@@ -69,14 +70,19 @@ local function IsPetUnit(unit)
     return unit == "pet" or unit:find("pet%d*$") ~= nil
 end
 
--- Names of a unit's buffs, or nil when the game hides them right now
+-- Names of a unit's buffs, or nil when the game hides them right now.
+-- mine = you cast it (sourceUnit "player"; kept when another copy of the same buff comes later)
 local function AuraNames(unit)
     local names = {}
     for i = 1, 255 do
         local aura = C_UnitAuras.GetAuraDataByIndex(unit, i, "HELPFUL")
         if not aura then break end
         if ns.IsSecret(aura.name) then return nil end
-        names[aura.name] = { expires = aura.expirationTime, duration = aura.duration }
+        local src = aura.sourceUnit
+        local mine = src ~= nil and not ns.IsSecret(src) and src == "player"
+        local prev = names[aura.name]
+        names[aura.name] = { expires = aura.expirationTime, duration = aura.duration,
+            mine = mine or (type(prev) == "table" and prev.mine) or nil }
     end
     return names
 end
@@ -116,9 +122,11 @@ local function RealRecord(unit, tankNames)
     local pet = IsPetUnit(unit)
     local okA, auras = pcall(AuraNames, unit)
     local okP, power = pcall(UnitPowerType, unit)
+    local okR, role = pcall(function() return UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit) end)
     return {
         unit = unit, name = UnitName(unit) or unit, class = (not pet) and class or nil, pet = pet,
         tank = not pet and IsTankUnit(unit, tankNames),
+        role = okR and role or nil, healer = okR and role == "HEALER" or nil,
         dead = UnitIsDeadOrGhost(unit), offline = UnitIsConnected(unit) == false,
         auras = okA and auras or nil,
         powerMana = okP and power == 0,
@@ -196,6 +204,7 @@ local function BuffNamesForMe()
             if e.key:find("^bless_") then names[#names + 1] = ns.SpellName(e.spell) end
         end
     end
+    if ns.playerClass == "WARLOCK" then names[#names + 1] = ns.SOULSTONE.buffs[1] end -- another Warlock's stone
     return names
 end
 
@@ -422,6 +431,177 @@ local function MakeNeed(key, spellID, missing, castID, how, label, buffName)
 end
 
 ---------------------------------------------------------------------------
+-- Warlock: Soulstone (1.8.2). Keep yours on someone: the names typed in, else a healer, else you.
+---------------------------------------------------------------------------
+local function Squash(s) return (s:lower():gsub("[%s%-]", "")) end
+
+-- The Soulstone buff in a record's auras (true or { expires, duration, mine }), or nil
+local function SoulstoneAura(auras)
+    if not auras then return nil end
+    for _, want in ipairs(ns.SOULSTONE.buffs) do
+        local w = Squash(want)
+        for name, a in pairs(auras) do
+            if Squash(name) == w then return a, name end
+        end
+    end
+end
+
+-- Best soulstone in the bags: by item ID, else any bag item with "Soulstone" in its name
+local function SoulstoneItem()
+    for _, id in ipairs(ns.SOULSTONE.items) do
+        if C_Item.GetItemCount(id) > 0 then return id end
+    end
+    local word = ns.SOULSTONE.itemWord
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+            local info = C_Container.GetContainerItemInfo(bag, slot)
+            local name = info and info.itemID and C_Item.GetItemNameByID(info.itemID)
+            if name and name:find(word, 1, true) then return info.itemID end
+        end
+    end
+end
+
+-- The best Create Soulstone you know (rank names differ, so each ID is checked)
+local function KnownCreateSoulstone()
+    local known = ns.known or ns.ScanSpellbook()
+    for _, id in ipairs(ns.SOULSTONE.create) do
+        if IsPlayerSpell and IsPlayerSpell(id) then return id end
+        local name = ns.SpellName(id)
+        local k = name and known[name]
+        if k and k.id == id then return id end
+    end
+end
+
+local function ItemCooldownLeft(itemID)
+    local ok, start, duration = pcall(C_Container.GetItemCooldown, itemID)
+    if ok and type(start) == "number" and type(duration) == "number" and not ns.IsSecret(duration) and duration > 2 then
+        return start + duration - GetTime()
+    end
+    return 0
+end
+
+local function IsHealerRecord(r)
+    if r.healer then return true end
+    if r.role and r.role ~= "NONE" and r.role ~= "" then return false end -- marked tank or damage
+    for _, c in ipairs(ns.SOULSTONE.healers) do if r.class == c then return true end end
+    return false
+end
+
+-- You, as a record (the Soulstone can go on you)
+local function SelfRecord()
+    if sim then
+        sim.me = sim.me or { unit = "preview", name = UnitName("player") or "You", class = ns.playerClass, sim = true,
+            auras = {}, inRange = function() return true end, self = true }
+        return sim.me
+    end
+    local r = RealRecord("player", {})
+    r.self, r.inRange = true, function() return true end
+    return r
+end
+
+local function SoulstoneNeed(everyone)
+    local o = ns.db.group.soulstone
+    if not o or not o.enabled then return nil, "off" end
+    if ns.playerClass ~= "WARLOCK" then return nil end
+    local createID = KnownCreateSoulstone()
+    if not createID then return nil, "Create Soulstone not known" end
+    if o.instancesOnly and not sim then
+        local inside, kind = false, nil
+        if IsInInstance then inside, kind = IsInInstance() end
+        if not (inside and (kind == "party" or kind == "raid")) then return nil, "not in a dungeon or raid" end
+    end
+    -- Yours already on someone?
+    local holder, aura
+    for _, r in ipairs(everyone) do
+        local a = SoulstoneAura(r.auras)
+        if type(a) == "table" and a.mine then holder, aura = r, a break end
+    end
+    local target, left, far = nil, nil, {}
+    if holder then
+        left = ns.ExpiringLeft(aura.expires, aura.duration)
+        if not left then
+            local t = (aura.expires and aura.expires > 0) and (" (" .. ns.FormatLeft(aura.expires - GetTime()) .. " left)") or ""
+            return nil, "on " .. holder.name .. t
+        end
+        if not Usable(holder) then return nil, "on " .. holder.name .. ", running out (dead or offline)" end
+        if holder.inRange(createID) then target = holder else far[1] = holder.name end
+    else
+        -- Who gets it: the typed names in order, then healers, then you; never someone with a stone already
+        local wanted = {}
+        for name in (o.names or ""):gmatch("[^,]+") do
+            name = name:gsub("^%s+", ""):gsub("%s+$", "")
+            if name ~= "" then wanted[#wanted + 1] = name:lower() end
+        end
+        local order = {}
+        for _, w in ipairs(wanted) do
+            for _, r in ipairs(everyone) do
+                if r.name and r.name:lower():gsub("%-.*$", "") == w then order[#order + 1] = r end
+            end
+        end
+        for _, r in ipairs(everyone) do if not r.self and r.healer then order[#order + 1] = r end end
+        for _, r in ipairs(everyone) do if not r.self and not r.healer and IsHealerRecord(r) then order[#order + 1] = r end end
+        for _, r in ipairs(everyone) do if r.self then order[#order + 1] = r end end
+        for _, r in ipairs(order) do
+            if Usable(r) and not r.pet and SoulstoneAura(r.auras) == nil and r.auras then
+                if r.inRange(createID) then target = r break end
+                far[#far + 1] = r.name
+            end
+        end
+        if not target and #far == 0 then return nil, "everyone it could go on has a Soulstone" end
+    end
+
+    local stone = SoulstoneItem()
+    if stone and ItemCooldownLeft(stone) > 0 then
+        return nil, "soulstone on cooldown (" .. ns.FormatLeft(ItemCooldownLeft(stone)) .. ")"
+    end
+    local need = { key = "soulstone", texture = (stone and C_Item.GetItemIconByID(stone)) or ns.SpellTexture(createID) or ns.SOULSTONE.icon }
+    if left then
+        need.expiring = { expires = aura.expires, duration = aura.duration, left = left }
+        need.warnIDs = { "soulstone:" .. holder.name .. "@" .. math.floor(aura.expires) }
+    end
+    local what = left and ("Your Soulstone on " .. holder.name .. " runs out in " .. ns.FormatLeft(left) .. ".")
+        or "Your Soulstone isn't on anyone in the group."
+    if not target then
+        need.info, need.missingItem = true, true -- greyed: nobody in range
+        need.tip = what .. "\n|cff999999Out of range: " .. table.concat(far, ", ") .. "|r"
+        return need, "missing, nobody in range (" .. table.concat(far, ", ") .. ")"
+    end
+    local who = target.self and "yourself" or target.name
+    if stone then
+        need.itemID = stone
+        need.tip = what .. "\nClick: Soulstone " .. who .. "."
+        if target.sim then
+            need.simClick = function()
+                local name = ns.SOULSTONE.buffs[1]
+                for _, r in ipairs(everyone) do -- one stone: off anyone else
+                    local a, key = SoulstoneAura(r.auras)
+                    if type(a) == "table" and a.mine then r.auras[key] = nil end
+                end
+                target.auras[name] = { expires = GetTime() + 1800, duration = 1800, mine = true }
+                ns.RequestBuffUpdate()
+            end
+            need.tip = "|cffffd100Preview: clicking pretends to cast.|r\n" .. need.tip
+        else
+            need.macro = "/use [@" .. target.unit .. "] item:" .. stone
+        end
+        return need, (left and "running out on " or "missing, click puts it on ") .. who
+    end
+    -- No stone in the bags: make one first (needs a Soul Shard)
+    if C_Item.GetItemCount(ns.SOUL_SHARD_ITEM) <= 0 then
+        need.info, need.missingItem = true, true
+        need.tip = what .. "\nNo soulstone in your bags, and no Soul Shard to make one."
+        return need, "missing, no soulstone and no soul shard"
+    end
+    need.spellID, need.unit = createID, "player"
+    need.tip = what .. "\nNo soulstone in your bags. Click to create one, then click again to put it on " .. who .. "."
+    if target.sim then
+        need.simClick = function() ns.Print("Preview: a soulstone would be created now.") end
+        need.spellID = nil
+    end
+    return need, "missing, no soulstone in bags: click creates one (for " .. who .. ")"
+end
+
+---------------------------------------------------------------------------
 -- Evaluation
 ---------------------------------------------------------------------------
 local function ComputeGroupNeeds()
@@ -501,6 +681,15 @@ local function ComputeGroupNeeds()
             end
         end
         if not next(missingBy) then debug[#debug + 1] = "blessings - everyone has theirs" end
+    end
+
+    -- Warlock: Soulstone on someone in the whole group (you included)
+    if ns.playerClass == "WARLOCK" then
+        local everyone = { SelfRecord() }
+        for _, r in ipairs(raid) do everyone[#everyone + 1] = r end
+        local okS, need, why = pcall(SoulstoneNeed, everyone)
+        if okS and need then needs[#needs + 1] = need end
+        debug[#debug + 1] = "soulstone - " .. tostring(okS and why or ("error: " .. tostring(need)))
     end
     if sim and ns.UpdatePreviewFrames then ns.UpdatePreviewFrames() end
     return needs, debug

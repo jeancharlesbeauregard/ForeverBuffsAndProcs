@@ -573,13 +573,25 @@ local function ReadyEntries()
 end
 ns.ReadyTradeCDs = ReadyEntries
 
--- What a click does: /cast the craft (the usual "/cast Transmute: Arcanite" macro), /use an item
+-- What a click does: cast the craft as a spell, or /use an item.
+-- Returns macro, spellID, itemID, spell (the "spell" attribute: the craft's name).
+-- Not a "/cast <name>" macro (1.8.2 fix): /cast tries an ITEM of that name first, and Mooncloth is both
+-- the craft and the cloth it makes, so with Mooncloth known to the client the click "used" the cloth and
+-- crafted nothing. The secure button's spell action casts by name with no item lookup.
 local function CastAction(entry)
     if entry.item then return "/use item:" .. entry.item, nil, entry.item end
-    for _, id in ipairs(EntrySpells(entry)) do
+    local spells = EntrySpells(entry)
+    for _, id in ipairs(spells) do
         if IsPlayerSpell and IsPlayerSpell(id) then
             local name = ns.SpellName(id)
-            if name then return "/cast " .. name, id end
+            if name then return nil, id, nil, name end
+        end
+    end
+    -- Crafted before on this character but the game doesn't list the recipe as a known spell: try anyway
+    if CharData().seen[entry.key] then
+        for _, id in ipairs(spells) do
+            local name = ns.SpellName(id)
+            if name then return nil, id, nil, name end
         end
     end
 end
@@ -629,13 +641,13 @@ function ns.UpdateTradeButton()
         end
         local need
         if e then
-            local macro, spellID, itemID = CastAction(e)
+            local macro, spellID, itemID, spell = CastAction(e)
             local others = {}
             for i = 2, #ready do others[#others + 1] = ns.TradeCDName(ready[i]) end
-            local tip = macro and ("Ready! Click to make it now.") or "Ready! Open your profession to make it."
+            local tip = (macro or spell) and ("Ready! Click to make it now.") or "Ready! Open your profession to make it."
             if #others > 0 then tip = tip .. "\nAlso ready: " .. table.concat(others, ", ") end
             need = {
-                macro = macro, info = (not macro) or nil, spellID = spellID, itemID = itemID,
+                macro = macro, spell = spell, info = (not macro and not spell) or nil, spellID = spellID, itemID = itemID,
                 texture = ns.TradeCDIcon(e) or ns.MINIMAP_ICON,
                 count = #ready > 1 and #ready or nil,
                 label = "|cff55ff55Ready|r", tip = tip, key = "trade_" .. e.key,
@@ -659,7 +671,9 @@ function ns.DescribeTradeButton()
     if #ready == 0 then return "hidden (nothing ready)" end
     local names = {}
     for _, e in ipairs(ready) do names[#names + 1] = ns.TradeCDName(e) end
-    return "SHOW " .. table.concat(names, ", ") .. (CastAction(ready[1]) and "" or " (no click: spell not found)")
+    local macro, _, _, spell = CastAction(ready[1])
+    local click = spell and (" (click casts " .. spell .. ")") or macro and (" (click: " .. macro .. ")") or " (no click: spell not found)"
+    return "SHOW " .. table.concat(names, ", ") .. click
 end
 
 ---------------------------------------------------------------------------
@@ -703,4 +717,83 @@ function ns.DescribeTradeCooldowns()
         end
     end
     return #parts > 0 and table.concat(parts, ", ") or "none learned"
+end
+
+---------------------------------------------------------------------------
+-- New version notice (1.8.2). Addons can't go online, so copies of the addon tell each other
+-- their version with hidden addon messages to the guild and the group. Hearing a higher one:
+-- one chat line, remembered (root.newestVersion) so it's said again at login until you update.
+-- Switch: utilities.versionCheck (General tab).
+---------------------------------------------------------------------------
+local VERSION_PREFIX = "FBPVersion"
+local lastSent = {}   -- [channel] = GetTime(): at most once a minute per channel
+local told = nil      -- the newest version already announced this session
+
+-- "1.8.10" > "1.8.9": compares numbers, part by part
+function ns.CompareVersions(a, b)
+    local pa, pb = {}, {}
+    for n in tostring(a or ""):gmatch("%d+") do pa[#pa + 1] = tonumber(n) end
+    for n in tostring(b or ""):gmatch("%d+") do pb[#pb + 1] = tonumber(n) end
+    for i = 1, math.max(#pa, #pb) do
+        local x, y = pa[i] or 0, pb[i] or 0
+        if x ~= y then return x > y and 1 or -1 end
+    end
+    return 0
+end
+
+local function Tell(newer)
+    if told and ns.CompareVersions(newer, told) <= 0 then return end
+    told = newer
+    ns.Print("A newer version of ForeverBuffsAndProcs is out (" .. newer .. ", you have " .. ns.Version() .. "). Get it on CurseForge.")
+end
+
+local function SendVersion(channel)
+    if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return end
+    if lastSent[channel] and GetTime() - lastSent[channel] < 60 then return end
+    lastSent[channel] = GetTime()
+    pcall(C_ChatInfo.SendAddonMessage, VERSION_PREFIX, "V:" .. ns.Version(), channel)
+end
+
+local function GroupChannel()
+    if IsInGroup and IsInGroup(LE_PARTY_CATEGORY_INSTANCE or 2) then return "INSTANCE_CHAT" end
+    if IsInRaid and IsInRaid() then return "RAID" end
+    if IsInGroup and IsInGroup() then return "PARTY" end
+end
+
+function ns.AnnounceVersion()
+    if not (ns.db and ns.db.utilities.versionCheck) then return end
+    if IsInGuild and IsInGuild() then SendVersion("GUILD") end
+    local g = GroupChannel()
+    if g then SendVersion(g) end
+end
+
+-- A version heard from someone else (or a test)
+function ns.HearVersion(version, channel)
+    if not (ns.db and ns.db.utilities.versionCheck) or ns.IsSecret(version) then return end
+    local cmp = ns.CompareVersions(version, ns.Version())
+    if cmp > 0 then
+        if ns.CompareVersions(version, ns.root.newestVersion) > 0 then ns.root.newestVersion = version end
+        Tell(version)
+    elseif cmp < 0 and channel then
+        SendVersion(channel) -- they're behind: tell them ours (once a minute)
+    end
+end
+
+function ns.InitVersionCheck()
+    told = nil -- a new session
+    if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, VERSION_PREFIX) end
+    -- Still not updated since we last heard of a newer one: say so again
+    if ns.root.newestVersion and ns.CompareVersions(ns.root.newestVersion, ns.Version()) <= 0 then ns.root.newestVersion = nil end
+    if ns.root.newestVersion and ns.db.utilities.versionCheck then Tell(ns.root.newestVersion) end
+    local ev = CreateFrame("Frame")
+    pcall(ev.RegisterEvent, ev, "CHAT_MSG_ADDON")
+    pcall(ev.RegisterEvent, ev, "GROUP_ROSTER_UPDATE")
+    ev:SetScript("OnEvent", function(_, event, prefix, msg, channel, sender)
+        if not ns.db then return end
+        if event == "GROUP_ROSTER_UPDATE" then ns.AnnounceVersion() return end
+        if prefix ~= VERSION_PREFIX or ns.IsSecret(msg) or type(msg) ~= "string" then return end
+        local v = msg:match("^V:([%d%.]+)$")
+        if v then ns.HearVersion(v, channel) end
+    end)
+    C_Timer.After(10, ns.AnnounceVersion) -- after the guild roster has loaded
 end

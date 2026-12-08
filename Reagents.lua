@@ -3,14 +3,14 @@ local ADDON, ns = ...
 --[[
   Supplies (Supplies tab; the code and settings still say "reagents"): their own cluster of
   information-only icons, with its own mover. Shows durability, ammo, soul shards, poison supply
-  and class reagents (ns.REAGENTS) when you're low,
+  and class reagents (ns.REAGENTS) when you're low, then any items tracked by ID (Supplies > Items, 1.8.2),
   or always with "Always show counts". Plain (not secure) buttons, so the cluster can stay
   visible in combat if that option is on: item counts aren't hidden from addons in combat.
   Restocking at vendors: off by default. Buys up to each reagent's "Keep" amount, never more
   than the gold limit per visit, never items that cost anything but gold.
 ]]
 
-local MAX_BUTTONS = 10
+local MAX_BUTTONS = 12
 local buttons = {}
 local shown = 0
 
@@ -41,6 +41,48 @@ function ns.ReagentItem(entry)
         local k = name and known[name]
         if k and (not c.minRank or (k.rank or 0) >= c.minRank) then return c.item end
     end
+end
+
+---------------------------------------------------------------------------
+-- Items tracked by ID (1.8.2): any item, e.g. Packets of Tharlendris Seeds or Un'Goro Soil.
+-- reagents.custom = { { id, warn, keep }, ... } in the profile, in the order added.
+---------------------------------------------------------------------------
+ns.MAX_CUSTOM_SUPPLIES = 6
+ns.CUSTOM_SUPPLY_WARN = 5  -- warn below, when added
+ns.CUSTOM_SUPPLY_KEEP = 0  -- restock target, when added (0 = never buy it: set it on the Items sub-tab)
+
+function ns.CustomSupplies()
+    R().custom = R().custom or {}
+    return R().custom
+end
+
+function ns.CustomSupplyName(id)
+    return C_Item.GetItemNameByID(id) or ("item " .. id)
+end
+
+-- Returns true, or false and the reason (shown in red under the ID box)
+function ns.AddCustomSupply(id)
+    id = tonumber(id)
+    if not id or id <= 0 or id % 1 ~= 0 then return false, "Type an item ID (a number)." end
+    local list = ns.CustomSupplies()
+    for _, c in ipairs(list) do if c.id == id then return false, "Already tracked." end end
+    if #list >= ns.MAX_CUSTOM_SUPPLIES then return false, "The list is full (" .. ns.MAX_CUSTOM_SUPPLIES .. ")." end
+    -- GetItemInfoInstant knows every item in the client's data, loaded or not: nil = no such item
+    if C_Item.GetItemInfoInstant then
+        local ok, known = pcall(C_Item.GetItemInfoInstant, id)
+        if ok and not known then return false, "No item with ID " .. id .. "." end
+    end
+    if not C_Item.GetItemNameByID(id) and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, id) -- the name arrives a moment later
+    end
+    list[#list + 1] = { id = id, warn = ns.CUSTOM_SUPPLY_WARN, keep = ns.CUSTOM_SUPPLY_KEEP }
+    ns.RequestBuffUpdate()
+    return true
+end
+
+function ns.RemoveCustomSupply(index)
+    table.remove(ns.CustomSupplies(), index)
+    ns.RequestBuffUpdate()
 end
 
 ---------------------------------------------------------------------------
@@ -186,6 +228,22 @@ local function ComputeReagentNeeds()
         end
         debug[#debug + 1] = e.key .. " - " .. why
     end
+
+    -- Items tracked by ID (any class)
+    for _, c in ipairs(ns.CustomSupplies()) do
+        local count = C_Item.GetItemCount(c.id)
+        local warn = c.warn or ns.CUSTOM_SUPPLY_WARN
+        local low = count < warn
+        local name = ns.CustomSupplyName(c.id)
+        if low or always then
+            needs[#needs + 1] = {
+                info = true, itemID = c.id, count = count, countOk = not low,
+                texture = C_Item.GetItemIconByID(c.id) or 134400,
+                tip = ("%d %s left. Warn below %d."):format(count, name, warn),
+            }
+        end
+        debug[#debug + 1] = ("item %d (%s) - %d (warn below %d)%s"):format(c.id, name, count, warn, low and " LOW" or "")
+    end
     return needs, debug
 end
 
@@ -272,6 +330,13 @@ function ns.RestockReagents()
                 local have = C_Item.GetItemCount(item)
                 if have < keep then wanted[item] = { need = keep - have, label = e.label } end
             end
+        end
+    end
+    for _, c in ipairs(ns.CustomSupplies()) do
+        local keep = c.keep or 0
+        if keep > 0 and not wanted[c.id] then
+            local have = C_Item.GetItemCount(c.id)
+            if have < keep then wanted[c.id] = { need = keep - have, label = ns.CustomSupplyName(c.id) } end
         end
     end
     if not next(wanted) then return {} end

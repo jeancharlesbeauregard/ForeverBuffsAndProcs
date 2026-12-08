@@ -110,6 +110,7 @@ end
 local function ClassLabel(class)
     if class == "GENERAL" then return "General" end
     if class == "RACIALS" then return "Racials" end
+    if class == "ITEMS" then return "Items" end
     local name = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class])
         or (class:sub(1, 1) .. class:sub(2):lower()) -- "WARRIOR" -> "Warrior"
     local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
@@ -146,6 +147,13 @@ local function BuildGeneral(page)
         function(v) ns.db.utilities.minimapRing = v; ns.ApplyStyle() end)
     mm2:SetPoint("TOPLEFT", mm1, "BOTTOMLEFT", 0, -2)
     ns.minimapShowCheck, ns.minimapRingCheck = mm1, mm2
+    local hu = Text(page, "GameFontNormalLarge", "Updates")
+    hu:SetPoint("TOPLEFT", mm2, "BOTTOMLEFT", 4, -16)
+    local vc = MakeCheck(page, "Tell me when a newer version is out", function() return ns.db.utilities.versionCheck end,
+        function(v) ns.db.utilities.versionCheck = v; if v then ns.AnnounceVersion() end end)
+    vc:SetPoint("TOPLEFT", hu, "BOTTOMLEFT", -4, -6)
+    HoverTip(vc, "Addons can't go online: other players' copies in your guild and group share their version, and you're told once when one is newer.")
+    ns.versionCheckBox = vc
 
     local h2 = Text(page, "GameFontNormalLarge", "Positions")
     local reset = MakeButton(page, "Reset positions", 140, function() ns.ResetPositions() end)
@@ -1114,6 +1122,46 @@ local function BuildGroup(page)
         end
     end
 
+    -- Warlock: Soulstone (1.8.2)
+    do
+        local panel = panels.WARLOCK
+        local SS = function() return ns.db.group.soulstone end
+        local c = MakeCheck(panel, "Keep my Soulstone on someone in the group", function() return SS().enabled end,
+            function(v) SS().enabled = v; ns.RequestBuffUpdate() end)
+        c:SetPoint("TOPLEFT", 4, 0)
+        c.icon = panel:CreateTexture(nil, "ARTWORK") -- on the panel: menu skins strip a checkbox's own textures
+        rawset(c.icon, "fbpOwn", true)
+        c.icon:SetSize(20, 20)
+        c.icon:SetPoint("LEFT", c, "RIGHT", 2, 0)
+        c.icon:SetTexture(C_Item.GetItemIconByID(ns.SOULSTONE.items[1]) or ns.SOULSTONE.icon)
+        c.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        c.labelText:ClearAllPoints()
+        c.labelText:SetPoint("LEFT", c.icon, "RIGHT", 6, 0)
+        HoverTip(c, "While you're in a group: an icon in the buff row when your Soulstone isn't on anyone, or is "
+            .. "running out. Click puts it on the first of: the names below, a healer, you. With no soulstone "
+            .. "in your bags, the click creates one first.")
+        local c2 = MakeCheck(panel, "Only in dungeons and raids", function() return SS().instancesOnly end,
+            function(v) SS().instancesOnly = v; ns.RequestBuffUpdate() end)
+        c2:SetPoint("TOPLEFT", c, "BOTTOMLEFT", 26, -2)
+        items[#items + 1] = c; items[#items + 1] = c2
+        local l = Text(panel, "GameFontHighlight", "Soulstone these players first (names, separated by commas):")
+        l:SetPoint("TOPLEFT", c2, "BOTTOMLEFT", 4, -14)
+        local box = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+        box:SetSize(300, 22)
+        box:SetAutoFocus(false)
+        box:SetMaxLetters(200)
+        box:SetPoint("TOPLEFT", l, "BOTTOMLEFT", 4, -6)
+        local function save(self)
+            SS().names = self:GetText() or ""
+            ns.RequestBuffUpdate()
+        end
+        box:SetScript("OnEnterPressed", function(self) save(self); self:ClearFocus() end)
+        box:SetScript("OnEditFocusLost", save)
+        box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+        refreshers[#refreshers + 1] = function() box:SetText(SS().names or "") end
+        ns.soulstoneChecks, ns.soulstoneNameBox = { enabled = c, instances = c2 }, box
+    end
+
     -- Paladin: one row per Blessing, one checkbox per class. A class gets one Blessing from you.
     do
         local panel = panels.PALADIN
@@ -1631,9 +1679,9 @@ local function BuildReagents(page)
     for _, it in ipairs({ c1, c2, c3, c4, spend }) do items[#items + 1] = it end
     ns.reagentChecks = { enabled = c1, always = c2, inCombat = c3, restock = c4, spend = spend }
 
-    -- Sub-tabs: General (ammo), then each class
+    -- Sub-tabs: General (ammo), Items (tracked by ID, 1.8.2), then each class
     local panels, tabBtns = {}, {}
-    local order = { "GENERAL" }
+    local order = { "GENERAL", "ITEMS" }
     for _, c in ipairs(ns.CLASS_ORDER) do order[#order + 1] = c end
     local function ShowClass(class)
         selectedReagentClass = class
@@ -1704,6 +1752,92 @@ local function BuildReagents(page)
     d3:SetPoint("TOPLEFT", d2, "BOTTOMLEFT", 0, -2)
     items[#items + 1] = d1; items[#items + 1] = d2; items[#items + 1] = d3
     ns.durabilityChecks = { instance = d1, party = d2, repair = d3 }
+
+    -- Items: any item tracked by its ID (Packets of Tharlendris Seeds, Un'Goro Soil...), any class
+    do
+        local panel = panels.ITEMS
+        local h2 = Text(panel, "GameFontNormalLarge", "Track an item by ID")
+        h2:SetPoint("TOPLEFT", 4, 0)
+        local idLabel = Text(panel, "GameFontHighlight", "Item ID:")
+        idLabel:SetPoint("TOPLEFT", h2, "BOTTOMLEFT", 0, -12)
+        local idBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+        idBox:SetSize(100, 22)
+        idBox:SetAutoFocus(false)
+        idBox:SetNumeric(true)
+        idBox:SetMaxLetters(9)
+        idBox:SetPoint("LEFT", idLabel, "RIGHT", 12, 0)
+        local status = Text(panel, "GameFontHighlightSmall", "")
+        local function Add()
+            local ok, err = ns.AddCustomSupply(idBox:GetText())
+            if ok then idBox:SetText(""); status:SetText("") else status:SetText("|cffff6060" .. err .. "|r") end
+            idBox:ClearFocus()
+            ns.RefreshOptions()
+        end
+        local add = MakeButton(panel, "Add item", 90, Add)
+        add:SetPoint("LEFT", idBox, "RIGHT", 8, 0)
+        HoverTip(add, "Shows the item's count with your supplies when you carry fewer than \"Warn below\". "
+            .. "With restocking on, vendors who sell it top it up to \"Keep\" (0 = never buy it).")
+        status:SetPoint("LEFT", add, "RIGHT", 10, 0)
+        idBox:SetScript("OnEnterPressed", Add)
+        idBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+        ns.supplyIDBox, ns.supplyAddButton, ns.supplyIDStatus = idBox, add, status
+
+        -- One row per tracked item: icon, name and ID, Warn below, Keep, Remove.
+        -- Built once; their sliders stay out of Search (6 copies of the same names would only crowd it).
+        local before = #searchables
+        local rows = {}
+        local function Entry(r) return r.index and ns.CustomSupplies()[r.index] end
+        for i = 1, ns.MAX_CUSTOM_SUPPLIES do
+            local r = CreateFrame("Frame", nil, panel)
+            r:SetSize(760, 44)
+            r:SetPoint("TOPLEFT", idLabel, "BOTTOMLEFT", 0, -26 - (i - 1) * 48)
+            r.icon = r:CreateTexture(nil, "ARTWORK")
+            rawset(r.icon, "fbpOwn", true)
+            r.icon:SetSize(24, 24)
+            r.icon:SetPoint("LEFT", 0, -4)
+            r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            r.name = Text(r, "GameFontHighlight", "")
+            r.name:SetPoint("LEFT", r.icon, "RIGHT", 8, 0)
+            r.name:SetWidth(200)
+            r.name:SetJustifyH("LEFT")
+            r.warn = MakeSlider(r, "Warn below this many", 0, 200, 1,
+                function() local c = Entry(r); return c and c.warn or 0 end,
+                function(v) local c = Entry(r); if c then c.warn = v; ns.RequestBuffUpdate() end end)
+            r.warn:SetPoint("LEFT", r.icon, "RIGHT", 240, 0)
+            r.warn:SetWidth(150)
+            r.keep = MakeSlider(r, "Keep (when restocking)", 0, 200, 1,
+                function() local c = Entry(r); return c and c.keep or 0 end,
+                function(v) local c = Entry(r); if c then c.keep = v end end)
+            r.keep:SetPoint("LEFT", r.warn, "RIGHT", 50, 0)
+            r.keep:SetWidth(150)
+            r.remove = MakeButton(r, "Remove", 70, function()
+                if r.index then ns.RemoveCustomSupply(r.index); ns.RefreshOptions() end
+            end)
+            r.remove:SetPoint("LEFT", r.keep, "RIGHT", 50, 0)
+            rows[i] = r
+        end
+        for j = #searchables, before + 1, -1 do searchables[j] = nil end
+        local empty = Text(panel, "GameFontDisableSmall", "Nothing to track")
+        empty:SetPoint("TOPLEFT", idLabel, "BOTTOMLEFT", 0, -20)
+        ns.supplyRows, ns.supplyEmpty = rows, empty
+        local function RefreshRows()
+            local list = ns.CustomSupplies()
+            for i, r in ipairs(rows) do
+                local c = list[i]
+                r.index = c and i or false
+                r:SetShown(c ~= nil)
+                if c then
+                    r.icon:SetTexture(C_Item.GetItemIconByID(c.id) or 134400)
+                    r.name:SetText(ns.CustomSupplyName(c.id) .. "  |cff999999(" .. c.id .. ")|r")
+                    r.warn.Refresh(); r.keep.Refresh()
+                end
+            end
+            empty:SetShown(#list == 0)
+            if #list >= ns.MAX_CUSTOM_SUPPLIES then add:Disable() else add:Enable() end
+        end
+        items[#items + 1] = { Refresh = RefreshRows }
+        panel:HookScript("OnShow", RefreshRows) -- item names that arrived since
+    end
 
     for _, class in ipairs(ns.CLASS_ORDER) do
         local panel, y = panels[class], 0
@@ -2189,7 +2323,7 @@ function ns.GoToSearchResult(e)
 end
 
 ---------------------------------------------------------------------------
--- Header popups: What's New and Donate
+-- Header popups: What's New, Donate, Support and Credits
 ---------------------------------------------------------------------------
 function ns.ChangelogText()
     local current, lines = ns.Version(), {}
@@ -2280,8 +2414,10 @@ local function BuildCredits()
     return p
 end
 
-local function BuildDonate()
-    local p = MakePopup("Donate", 400, 170)
+-- A popup with a link in a copyable box (WoW can't open links): Donate, and Support (Discord, 1.8.2).
+-- The box puts the link back if typed in. An empty link shows the "coming soon" text instead.
+local function BuildLinkPopup(title, url, withLink, noLink)
+    local p = MakePopup(title, 400, 170)
     local msg = Text(p, "GameFontHighlight")
     msg:SetPoint("TOPLEFT", 18, -36)
     msg:SetWidth(364)
@@ -2290,7 +2426,6 @@ local function BuildDonate()
     box:SetSize(340, 22)
     box:SetPoint("TOPLEFT", msg, "BOTTOMLEFT", 6, -12)
     box:SetAutoFocus(false)
-    local url = function() return ns.DONATE_URL or "" end
     box:SetScript("OnTextChanged", function(self, user) if user then self:SetText(url()); self:HighlightText() end end)
     box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
     box:SetScript("OnEscapePressed", function(self) self:ClearFocus(); p:Hide() end)
@@ -2299,15 +2434,27 @@ local function BuildDonate()
     p.box, p.msg = box, msg
     p:SetScript("OnShow", function()
         if url() ~= "" then
-            msg:SetText("Thanks for using ForeverBuffsAndProcs! If you'd like to support it, here's the link:")
+            msg:SetText(withLink)
             box:SetText(url()); box:Show()
             box:SetFocus(); box:HighlightText()
         else
-            msg:SetText("Thanks for using ForeverBuffsAndProcs!\n\nA donation link is coming soon. Thanks for the thought!")
+            msg:SetText(noLink)
             box:Hide()
         end
     end)
     return p
+end
+
+local function BuildDonate()
+    return BuildLinkPopup("Donate", function() return ns.DONATE_URL or "" end,
+        "Thanks for using ForeverBuffsAndProcs! If you'd like to support it, here's the link:",
+        "Thanks for using ForeverBuffsAndProcs!\n\nA donation link is coming soon. Thanks for the thought!")
+end
+
+local function BuildSupport()
+    return BuildLinkPopup("Support", function() return ns.DISCORD_URL or "" end,
+        "Questions, bug reports or ideas? Join the ForeverBuffsAndProcs Discord:",
+        "Questions, bug reports or ideas?\n\nA Discord server is coming soon.")
 end
 
 ---------------------------------------------------------------------------
@@ -2340,11 +2487,11 @@ local function Build()
     end
     title:SetText("ForeverBuffsAndProcs  |cff888888v" .. ns.Version() .. "|r")
 
-    -- Header (like ElvUI): Movers, What's New, Donate on the left, Search on the right
-    local whatsNew, donate, credits = BuildWhatsNew(), BuildDonate(), BuildCredits()
-    ns.whatsNewPopup, ns.donatePopup, ns.creditsPopup = whatsNew, donate, credits
+    -- Header (like ElvUI): Movers, What's New, Donate, Support, Credits on the left, Search on the right
+    local whatsNew, donate, support, credits = BuildWhatsNew(), BuildDonate(), BuildSupport(), BuildCredits()
+    ns.whatsNewPopup, ns.donatePopup, ns.supportPopup, ns.creditsPopup = whatsNew, donate, support, credits
     local function Toggle(p) -- one popup at a time
-        for _, o in ipairs({ whatsNew, donate, credits }) do if o ~= p then o:Hide() end end
+        for _, o in ipairs({ whatsNew, donate, support, credits }) do if o ~= p then o:Hide() end end
         p:SetShown(not p:IsShown())
     end
     local movers = HeaderButton("Movers", 90, function()
@@ -2359,9 +2506,13 @@ local function Build()
     -- so hover (white highlight font) and menu skins can't turn it back to yellow.
     donateBtn:SetText("|cff00ff00Donate|r")
     donateBtn:SetPoint("LEFT", newsBtn, "RIGHT", 4, 0)
+    -- Support (1.8.2): the Discord link, like Donate. Discord's colour, a lighter shade so it reads on grey.
+    local supportBtn = HeaderButton("Support", 80, function() Toggle(support) end)
+    supportBtn:SetText("|cff7289daSupport|r")
+    supportBtn:SetPoint("LEFT", donateBtn, "RIGHT", 4, 0)
     local creditsBtn = HeaderButton("Credits", 80, function() Toggle(credits) end)
-    creditsBtn:SetPoint("LEFT", donateBtn, "RIGHT", 4, 0)
-    ns.headerButtons = { movers = movers, whatsNew = newsBtn, donate = donateBtn, credits = creditsBtn }
+    creditsBtn:SetPoint("LEFT", supportBtn, "RIGHT", 4, 0)
+    ns.headerButtons = { movers = movers, whatsNew = newsBtn, donate = donateBtn, support = supportBtn, credits = creditsBtn }
 
     local search = CreateFrame("EditBox", "ForeverBuffsAndProcsOptionsSearch", frame, "InputBoxTemplate")
     search:SetSize(200, 20)
@@ -2421,7 +2572,7 @@ local function Build()
     BuildUtilities(pages.utilities)
 
     ns.SkinMenu(frame) -- menu skin (MenuSkins.lua): after everything is built
-    ns.SkinMenu(whatsNew); ns.SkinMenu(donate); ns.SkinMenu(credits) -- the popups are windows of their own
+    ns.SkinMenu(whatsNew); ns.SkinMenu(donate); ns.SkinMenu(support); ns.SkinMenu(credits) -- the popups are windows of their own
     for _, p in ipairs(popups) do PaintSolid(p) end -- popups stay solid whatever the skin did
 
     -- Search results list and the highlight, built after skinning so they keep their own look
@@ -2498,7 +2649,7 @@ local function Build()
     search:SetScript("OnEditFocusLost", function(self) placeholder:SetShown((self:GetText() or "") == "") end)
 
     frame:SetScript("OnShow", function() ns.RefreshOptions() end)
-    frame:SetScript("OnHide", function() results:Hide(); whatsNew:Hide(); donate:Hide(); credits:Hide(); flash:Hide() end)
+    frame:SetScript("OnHide", function() results:Hide(); whatsNew:Hide(); donate:Hide(); support:Hide(); credits:Hide(); flash:Hide() end)
     ShowPage("general")
     frame:Hide()
 end

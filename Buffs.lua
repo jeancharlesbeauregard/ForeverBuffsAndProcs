@@ -1005,9 +1005,9 @@ function ns.ApplyReminderButton(b, need)
         b:SetAttribute("type", "macro")
         b:SetAttribute("macrotext", need.macro)
         b:SetAttribute("spell", nil)
-    elseif need.spellID then
+    elseif need.spellID or need.spell then
         b:SetAttribute("type", "spell")
-        b:SetAttribute("spell", need.spellID)
+        b:SetAttribute("spell", need.spell or need.spellID) -- need.spell: cast by name (profession crafts)
         b:SetAttribute("unit", need.unit or "player") -- a party member for group buffs
         b:SetAttribute("macrotext", nil)
     else
