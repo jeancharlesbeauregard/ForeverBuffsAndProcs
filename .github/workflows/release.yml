@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,22 +13,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: Package and Upload to CurseForge
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Package and Upload to CurseForge and Wago
         uses: BigWigsMods/packager@v2
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }} # uploads to Wago (X-Wago-ID in the .toc)
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+
+      # A tag push has no "release" event for the Discord action to read, so hand it the
+      # release notes: the GitHub release the packager just made, else the tag's commit message.
+      - name: Get release notes
+        id: notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null || true)
+          if [ -z "$body" ]; then body=$(git log -1 --pretty=%B "$TAG"); fi
+          {
+            echo "body<<FBP_NOTES_EOF"
+            echo "$body"
+            echo "FBP_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Announce on Discord
         uses: SethCohen/github-releases-to-discord@v1
         with:
           webhook_url: ${{ secrets.DISCORD_WEBHOOK }}
           username: "ForeverBuffsAndProcs Releases"
+          release_name: "ForeverBuffsAndProcs ${{ github.ref_name }}"
+          release_body: ${{ steps.notes.outputs.body }}
+          release_html_url: "https://www.curseforge.com/wow/addons/foreverbuffsandprocs"
           custom_html_url: "https://www.curseforge.com/wow/addons/foreverbuffsandprocs"
           footer_title: "Download on CurseForge"
           reduce_headings: true
