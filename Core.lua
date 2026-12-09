@@ -79,7 +79,8 @@ local DEFAULTS = {
     skyborne = {
         enabled = true,        -- Read Leyline / Skysight reminders at ley lines and convergences
         topUp = 30,            -- also when the 1-hour buff has less than this many minutes left
-        sound = true,          -- warning sound when you arrive somewhere worth casting
+        sound = true,          -- sound when you arrive somewhere worth casting (Skyborne characters only)
+        soundKey = "buff_expire", -- which one, from ns.SOUNDS (1.8.3; Unsheath, like the buff warnings)
     },
     durability = {
         enabled = true,        -- repair reminder in the Supplies cluster
@@ -386,6 +387,18 @@ end
 
 function ns.IsSecret(v)
     return issecretvalue ~= nil and issecretvalue(v)
+end
+
+-- A cooldown's start time, fixed for long cooldowns that began before the computer was last started
+-- (1.8.3). The game keeps the start in milliseconds of the computer's uptime in 32 bits; one from before
+-- the uptime began wraps round to about 49.7 days in the future, so the time left showed 1193 hours too
+-- many (Mooncloth: "1249h 47m"). A start in the future can't be real: take one wrap off.
+ns.COOLDOWN_WRAP = 2 ^ 32 / 1000 -- 4294967.296 s
+function ns.CooldownStart(start)
+    if type(start) ~= "number" or ns.IsSecret(start) then return start end
+    local now = GetTime()
+    while start > now + 1 do start = start - ns.COOLDOWN_WRAP end
+    return start
 end
 
 function ns.AurasAreSecret()

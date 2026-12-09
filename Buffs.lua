@@ -461,9 +461,38 @@ end
 -- Skyborne racials: cast at a ley line / elemental convergence for the 1-hour buff
 ---------------------------------------------------------------------------
 local arrived = {} -- [key] = true while you're at the spot and the sound has played
+
+-- Is this character a Skyborne? (1.8.3: the reminder and its sound are for Skyborne only)
+-- By the race's name or file name, ignoring case, spaces and hyphens.
+function ns.IsSkyborne()
+    if not UnitRace then return false end
+    local ok, name, file = pcall(UnitRace, "player")
+    if not ok then return false end
+    for _, v in ipairs({ name, file }) do
+        if type(v) == "string" and not ns.IsSecret(v) and v:lower():gsub("[%s%-]", ""):find("skyborne", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+-- The arrival sound picked on Buffs > Racials (falls back to the first sound if it was removed)
+function ns.SkyborneSoundChoice()
+    local key = ns.db and ns.db.skyborne and ns.db.skyborne.soundKey
+    local list = ns.AllWarnSounds()
+    for _, snd in ipairs(list) do if snd.key == key then return snd end end
+    return list[1]
+end
+
+function ns.PlaySkyborneSound()
+    if not ns.IsSkyborne() then return false end
+    return ns.PlaySoundEntry(ns.SkyborneSoundChoice())
+end
+
 local function SkyborneNeeds(auraMap)
     local needs, why = {}, {}
     local s = ns.db.skyborne
+    local skyborne = ns.IsSkyborne()
     local known = ns.known or ns.ScanSpellbook()
     for _, e in ipairs(ns.SKYBORNE) do
         local spell
@@ -472,6 +501,9 @@ local function SkyborneNeeds(auraMap)
         local reason
         if not s.enabled then
             reason = "off"
+        elseif not skyborne then
+            local _, race = pcall(UnitRace or function() end, "player")
+            reason = "not Skyborne (race: " .. tostring(race) .. ")"
         elseif not spell then
             reason = "racial not known"
         elseif not place then
@@ -490,7 +522,7 @@ local function SkyborneNeeds(auraMap)
                 reason = "SHOW (" .. (buff and "top up" or "missing") .. ")"
                 if not arrived[e.key] then
                     arrived[e.key] = true
-                    if s.sound then PlaySoundFile(ns.WARN_SOUND, "Master") end
+                    if s.sound then ns.PlaySkyborneSound() end
                 end
             end
         end
@@ -570,6 +602,8 @@ end
 
 local function FoodNeed(auraMap)
     if not ns.db.general.food then return nil, "food reminder off" end
+    -- on the Consumables tab since 1.8.3, so its master switch covers food too
+    if ns.db.consumables and ns.db.consumables.enabled == false then return nil, "consumables off" end
     if ns.db.general.foodInstancesOnly and not InDungeonOrRaid() then return nil, "only in dungeons and raids" end
     if not auraMap then return nil, "auras unavailable" end
     local name = ns.SpellName(ns.WELL_FED_SPELL)

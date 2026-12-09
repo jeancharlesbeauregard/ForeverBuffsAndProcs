@@ -2,7 +2,7 @@
 ## Title: ForeverBuffsAndProcs
 ## Notes: Clickable reminders for missing class buffs, poisons, imbues, ammo and soul shards, situational trinket swaps, proc alerts, a demon summon button, and XP and reputation bars.
 ## Author: Wickedjay
-## Version: 1.8.2
+## Version: 1.8.3
 ## X-Curse-Project-ID: 1849035
 ## X-Wago-ID: BKpEdXGE
 ## SavedVariables: ForeverBuffsAndProcsDB

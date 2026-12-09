@@ -110,6 +110,7 @@ end
 local function ClassLabel(class)
     if class == "GENERAL" then return "General" end
     if class == "RACIALS" then return "Racials" end
+    if class == "PROFESSIONS" then return "Professions" end
     if class == "ITEMS" then return "Items" end
     local name = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class])
         or (class:sub(1, 1) .. class:sub(2):lower()) -- "WARRIOR" -> "Warrior"
@@ -389,7 +390,9 @@ local function BuildClassPage(page, pageKey)
     page.fbpRows = rows
 
     local list = CreateFrame("Frame", nil, page)
-    list:SetPoint("TOPLEFT", 12, -98)
+    -- Buffs and Cooldowns: two rows of sub-tabs (General, Racials[, Professions] / the classes), 1.8.3
+    local twoRows = pageKey == "buffs" or pageKey == "cooldowns"
+    list:SetPoint("TOPLEFT", 12, twoRows and -122 or -98)
     list:SetPoint("BOTTOMRIGHT", -12, 30)
 
     local empty = Text(list, "GameFontDisable", "Nothing to track for this class.")
@@ -405,7 +408,7 @@ local function BuildClassPage(page, pageKey)
             if not e.hidden then entries[#entries + 1] = e end
         end
         empty:SetShown(#entries == 0 and not ((pageKey == "buffs" and (class == "ROGUE" or class == "GENERAL" or class == "RACIALS"))
-            or (pageKey == "cooldowns" and class == "GENERAL")))
+            or (pageKey == "cooldowns" and (class == "GENERAL" or class == "PROFESSIONS"))))
         -- Cooldowns > Racials: grouped by race (a title, then its cooldowns), Alliance races on the
         -- left (Skyborne last: both factions), Horde races on the right
         local grouped = pageKey == "cooldowns" and class == "RACIALS"
@@ -512,22 +515,32 @@ local function BuildClassPage(page, pageKey)
 
     local prev
     local tabs = {}
-    if pageKey == "buffs" or pageKey == "cooldowns" then tabs[1] = "GENERAL" end
+    if pageKey == "buffs" or pageKey == "cooldowns" then tabs[1] = "GENERAL"; tabs[2] = "RACIALS" end -- Racials second (1.8.3)
+    if pageKey == "cooldowns" then tabs[#tabs + 1] = "PROFESSIONS" end -- then Professions (1.8.3)
     for _, c in ipairs(ns.CLASS_ORDER) do tabs[#tabs + 1] = c end
-    if pageKey == "buffs" or pageKey == "cooldowns" then tabs[#tabs + 1] = "RACIALS" end
     for _, class in ipairs(tabs) do
         local b = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
         b:SetSize(62, 22)
         b:SetText(ClassLabel(class))
         local fs = b:GetFontString()
-        if fs then fs:SetFontObject("GameFontHighlightSmall") end
-        if prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("TOPLEFT", 10, -66) end
+        if fs then
+            fs:SetFontObject("GameFontHighlightSmall")
+            local w = fs:GetStringWidth() -- longer names ("Professions") get a wider button
+            if type(w) == "number" and w + 14 > 62 then b:SetWidth(w + 14) end
+        end
+        local firstClass = twoRows and class == ns.CLASS_ORDER[1]
+        if firstClass then b:SetPoint("TOPLEFT", 10, -90) -- the classes start the second row
+        elseif prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("TOPLEFT", 10, -66) end
         b:SetScript("OnClick", function()
             selectedClass[pageKey] = class
             RefreshList()
         end)
         classButtons[class] = b
         prev = b
+        ns.subTabOrder = ns.subTabOrder or {}
+        ns.subTabOrder[pageKey] = tabs -- sub-tab order per page, for the tests
+        ns.subTabButtons = ns.subTabButtons or {}
+        ns.subTabButtons[pageKey] = classButtons
     end
 
     local footer = NoNote(page)
@@ -574,7 +587,8 @@ local function BuildClassPage(page, pageKey)
         GENERAL = ns.BuildGeneralBuffExtras(list),
         ROGUE = ns.BuildRogueExtras(list),
         RACIALS = ns.BuildSkyborneExtras(list),
-    }) or (pageKey == "cooldowns" and { GENERAL = ns.BuildCooldownGeneralExtras(list) }) or {}
+    }) or (pageKey == "cooldowns" and { GENERAL = ns.BuildCooldownGeneralExtras(list),
+        PROFESSIONS = ns.BuildProfessionExtras(list) }) or {}
     if pageKey == "procs" then
         -- Every class with procs gets a "Proc sounds" section
         for _, c in ipairs(ns.CLASS_ORDER) do
@@ -738,82 +752,15 @@ local function BuildUtilities(page)
     local leftBottom = 272 -- where the left column ends
 
 
-    -- Right column: profession cooldowns this character has learned
-    local h4 = Text(page, "GameFontNormalLarge", "Profession cooldowns")
-    h4:SetPoint("TOPLEFT", page, "TOPLEFT", 330, -12)
-    local cb1 = Check("Show a button when one is ready", function() return ns.db.utilities.cdButton end,
-        function(v) ns.db.utilities.cdButton = v; ns.UpdateTradeCooldowns(); ns.UpdateMovers() end)
-    cb1:SetPoint("TOPLEFT", h4, "BOTTOMLEFT", -4, -6)
-    local cb2 = Check("Pulsing glow on the button", function() return ns.db.utilities.cdButtonGlow end,
-        function(v) ns.db.utilities.cdButtonGlow = v; ns.UpdateTradeCooldowns() end)
-    cb2:SetPoint("TOPLEFT", cb1, "BOTTOMLEFT", 0, -2)
-    ns.tradeButtonCheck, ns.tradeGlowCheck = cb1, cb2
-    local sub = NoNote(page)
-    sub:SetPoint("TOPLEFT", cb2, "BOTTOMLEFT", 4, -6)
-    sub:SetWidth(300)
-    sub:SetJustifyH("LEFT")
-    local none = Text(page, "GameFontDisable", "None learned on this character.")
-    none:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -10)
-
-    local rows = {}
-    local demonBox
-    local function RefreshCooldowns()
-        local n = 0
-        for _, entry in ipairs(ns.TRADE_CDS) do
-            if ns.IsTradeCDLearned(entry) then
-                n = n + 1
-                local row = rows[n]
-                if not row then
-                    row = CreateFrame("Frame", nil, page)
-                    row:SetSize(300, 26)
-                    row:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", -4, -6 - (n - 1) * 26)
-                    row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
-                    row.check:SetSize(24, 24)
-                    row.check:SetPoint("LEFT")
-                    row.icon = row:CreateTexture(nil, "ARTWORK")
-                    row.icon:SetSize(18, 18)
-                    row.icon:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
-                    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-                    row.name = Text(row, "GameFontHighlight")
-                    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-                    row.name:SetWidth(170)
-                    row.name:SetJustifyH("LEFT")
-                    row.name:SetWordWrap(false)
-                    row.status = Text(row, "GameFontHighlightSmall")
-                    row.status:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-                    rows[n] = row
-                end
-                row.icon:SetTexture(ns.TradeCDIcon(entry) or 134400)
-                row.name:SetText(ns.TradeCDName(entry))
-                local left = ns.TradeCDRemaining(entry)
-                row.status:SetText(left <= 0 and "|cff55ff55Ready|r" or ("|cffffd100" .. ns.FormatDuration(left) .. "|r"))
-                row.check:SetChecked(ns.IsTradeCDTracked(entry.key))
-                row.check:SetScript("OnClick", function(self) ns.SetTradeCDTracked(entry.key, self:GetChecked()) end)
-                row:Show()
-            end
-        end
-        for i = n + 1, #rows do rows[i]:Hide() end
-        none:SetShown(n == 0)
-        -- The demon section sits under whichever column is longer
-        if demonBox then
-            local listBottom = 124 + math.max(n, 1) * 26 -- right column: title, switches, note, rows
-            demonBox:ClearAllPoints()
-            demonBox:SetPoint("TOPLEFT", page, "TOPLEFT", 16, -math.max(leftBottom, listBottom + 16))
-        end
-        if ns.SkinNewOptionWidgets then ns.SkinNewOptionWidgets() end
-    end
-
     refreshers[#refreshers + 1] = function()
         local count = ns.FlightRouteCount()
         routes:SetText(count == 0 and "No routes learned yet. Each new route is timed the first time you fly it."
             or (count .. " route" .. (count == 1 and "" or "s") .. " learned (shared by all your characters)."))
-        RefreshCooldowns()
     end
 
     -- Demon button (Warlocks only), full width under the two columns
     if ns.playerClass == "WARLOCK" then
         local demon = ns.BuildWarlockExtras(page)
-        demonBox = demon
         demon:SetPoint("TOPLEFT", page, "TOPLEFT", 16, -leftBottom)
         demon:Show()
         demon.fbpName = "Demon button"
@@ -1232,30 +1179,69 @@ local function BuildConsumables(page)
     items[#items + 1] = c1; items[#items + 1] = c2
     ns.consumableChecks = { enabled = c1, openWorld = c2, slots = {} }
 
-    local h2 = Text(page, "GameFontNormal", "Slots (all off until you tick them):")
-    h2:SetPoint("TOPLEFT", c1, "BOTTOMLEFT", 4, -12)
-    local rows = {}
-    for i, slot in ipairs(ns.CONSUMABLE_SLOTS) do
-        local c = MakeCheck(page, slot.label, function() return C().slots[slot.key] == true end,
-            function(v) C().slots[slot.key] = v or nil; ns.RequestBuffUpdate() end)
-        c:SetPoint("TOPLEFT", h2, "BOTTOMLEFT", -4, -6 - (i - 1) * 30)
-        c.icon = c:GetParent():CreateTexture(nil, "ARTWORK") -- on the panel: menu skins strip a checkbox's own textures
+    -- By type (1.8.3): a title per type with its items under it, in two columns
+    -- (ns.CONSUMABLE_TYPES says which column; each slot's type is in Data.lua)
+    local ROW, TITLE, GAP = 30, 24, 14
+    local colX = { 16, 420 }
+    local colY = { -96, -96 } -- under the two switches
+    local titles = {}
+    local function Title(t)
+        local col = t.col or 1
+        local fs = Text(page, "GameFontNormal", t.label)
+        fs:SetPoint("TOPLEFT", page, "TOPLEFT", colX[col], colY[col])
+        colY[col] = colY[col] - TITLE
+        titles[t.key] = fs
+        return col
+    end
+    -- A row: checkbox, icon, name (hover: the note)
+    local function IconRow(col, icon, label, note, get, set)
+        local c = MakeCheck(page, label, get, set)
+        c:SetPoint("TOPLEFT", page, "TOPLEFT", colX[col] - 4, colY[col])
+        colY[col] = colY[col] - ROW
+        c.icon = c:GetParent():CreateTexture(nil, "ARTWORK") -- on the page: menu skins strip a checkbox's own textures
         rawset(c.icon, "fbpOwn", true)
         c.icon:SetSize(22, 22)
         c.icon:SetPoint("LEFT", c, "RIGHT", 2, 0)
-        c.icon:SetTexture(C_Item.GetItemIconByID(slot.items[1]) or 134400)
+        c.icon:SetTexture(icon or 134400)
         c.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
         c.labelText:ClearAllPoints()
         c.labelText:SetPoint("LEFT", c.icon, "RIGHT", 6, 0)
-        c.labelText:SetWidth(130)
-        c.labelText:SetJustifyH("LEFT")
-        HoverTip(c, slot.note)
-        local status = Text(page, "GameFontHighlightSmall", "")
-        status:SetPoint("LEFT", c.labelText, "RIGHT", 6, 0)
-        rows[#rows + 1] = { slot = slot, status = status }
+        if note then HoverTip(c, note) end
         items[#items + 1] = c
-        ns.consumableChecks.slots[slot.key] = c
+        return c
     end
+
+    local rows = {}
+    for _, t in ipairs(ns.CONSUMABLE_TYPES) do
+        local col = Title(t)
+        if t.key == "food" then
+            -- The buff food reminder (was Buffs > General). Left-click eats, right-click picks the food.
+            local food = IconRow(col, ns.FOOD_REMINDER_ICON, "Missing food buff (Well Fed)",
+                "Left-click the reminder to eat your chosen buff food; right-click it to pick another from your bags.",
+                function() return ns.db.general.food end, function(v) ns.db.general.food = v; ns.RequestBuffUpdate() end)
+            local foodInst = MakeCheck(page, "Only in dungeons and raids", function() return ns.db.general.foodInstancesOnly end,
+                function(v) ns.db.general.foodInstancesOnly = v; ns.RequestBuffUpdate() end)
+            foodInst:SetPoint("TOPLEFT", food, "BOTTOMLEFT", 30, -2)
+            colY[col] = colY[col] - 26
+            items[#items + 1] = foodInst
+            ns.foodChecks = { food = food, instances = foodInst }
+        end
+        for _, slot in ipairs(ns.CONSUMABLE_SLOTS) do
+            if (slot.type or "other") == t.key then
+                local c = IconRow(col, C_Item.GetItemIconByID(slot.items[1]), slot.label, slot.note,
+                    function() return C().slots[slot.key] == true end,
+                    function(v) C().slots[slot.key] = v or nil; ns.RequestBuffUpdate() end)
+                c.labelText:SetWidth(130)
+                c.labelText:SetJustifyH("LEFT")
+                local status = Text(page, "GameFontHighlightSmall", "")
+                status:SetPoint("LEFT", c.labelText, "RIGHT", 6, 0)
+                rows[#rows + 1] = { slot = slot, status = status }
+                ns.consumableChecks.slots[slot.key] = c
+            end
+        end
+        colY[col] = colY[col] - GAP
+    end
+    ns.consumableTitles = titles
     refreshers[#refreshers + 1] = function()
         for _, it in ipairs(items) do it.Refresh() end
         for _, r in ipairs(rows) do
@@ -1468,6 +1454,72 @@ end
 ---------------------------------------------------------------------------
 -- Cooldowns > General: when to show, sound, typed-in IDs, IDs in tooltips
 ---------------------------------------------------------------------------
+-- Cooldowns > Professions (1.8.3; was the right column of Utilities): the profession cooldown button's
+-- switches, then a checkbox per profession cooldown this character has learned, with its time left
+function ns.BuildProfessionExtras(parent)
+    local box = CreateFrame("Frame", nil, parent)
+    box:SetSize(780, 400)
+    local items = {}
+    local h4 = Text(box, "GameFontNormalLarge", "Profession cooldowns")
+    h4:SetPoint("TOPLEFT", 0, 0)
+    local cb1 = MakeCheck(box, "Show a button when one is ready", function() return ns.db.utilities.cdButton end,
+        function(v) ns.db.utilities.cdButton = v; ns.UpdateTradeCooldowns(); ns.UpdateMovers() end)
+    cb1:SetPoint("TOPLEFT", h4, "BOTTOMLEFT", -4, -6)
+    local cb2 = MakeCheck(box, "Pulsing glow on the button", function() return ns.db.utilities.cdButtonGlow end,
+        function(v) ns.db.utilities.cdButtonGlow = v; ns.UpdateTradeCooldowns() end)
+    cb2:SetPoint("LEFT", cb1.labelText, "RIGHT", 30, 0)
+    items[#items + 1] = cb1; items[#items + 1] = cb2
+    ns.tradeButtonCheck, ns.tradeGlowCheck = cb1, cb2
+    local sub = NoNote(box)
+    sub:SetPoint("TOPLEFT", cb1, "BOTTOMLEFT", 4, -6)
+    local none = Text(box, "GameFontDisable", "None learned on this character.")
+    none:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -10)
+
+    local rows = {}
+    function box.Refresh()
+        for _, it in ipairs(items) do it.Refresh() end
+        local n = 0
+        for _, entry in ipairs(ns.TRADE_CDS) do
+            if ns.IsTradeCDLearned(entry) then
+                n = n + 1
+                local row = rows[n]
+                if not row then
+                    row = CreateFrame("Frame", nil, box)
+                    row:SetSize(340, 26)
+                    row:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", -4, -6 - (n - 1) * 26)
+                    row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+                    row.check:SetSize(24, 24)
+                    row.check:SetPoint("LEFT")
+                    row.icon = row:CreateTexture(nil, "ARTWORK")
+                    row.icon:SetSize(18, 18)
+                    row.icon:SetPoint("LEFT", row.check, "RIGHT", 2, 0)
+                    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+                    row.name = Text(row, "GameFontHighlight")
+                    row.name:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+                    row.name:SetWidth(210)
+                    row.name:SetJustifyH("LEFT")
+                    row.name:SetWordWrap(false)
+                    row.status = Text(row, "GameFontHighlightSmall")
+                    row.status:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+                    rows[n] = row
+                end
+                row.icon:SetTexture(ns.TradeCDIcon(entry) or 134400)
+                row.name:SetText(ns.TradeCDName(entry))
+                local left = ns.TradeCDRemaining(entry)
+                row.status:SetText(left <= 0 and "|cff55ff55Ready|r" or ("|cffffd100" .. ns.FormatDuration(left) .. "|r"))
+                row.check:SetChecked(ns.IsTradeCDTracked(entry.key))
+                row.check:SetScript("OnClick", function(self) ns.SetTradeCDTracked(entry.key, self:GetChecked()) end)
+                row:Show()
+            end
+        end
+        for i = n + 1, #rows do rows[i]:Hide() end
+        none:SetShown(n == 0)
+        ns.tradeCDRows = rows
+        if ns.SkinNewOptionWidgets then ns.SkinNewOptionWidgets() end
+    end
+    return box
+end
+
 function ns.BuildCooldownGeneralExtras(parent)
     local box = CreateFrame("Frame", nil, parent)
     box:SetSize(780, 460)
@@ -1553,8 +1605,9 @@ function ns.BuildCooldownGeneralExtras(parent)
     local rows = {}
     for i = 1, 8 do
         local r = CreateFrame("Frame", nil, box)
-        r:SetSize(420, 24)
-        r:SetPoint("TOPLEFT", idBox, "BOTTOMLEFT", -6, -10 - (i - 1) * 26)
+        r:SetSize(370, 24)
+        -- two columns of 4 (1.8.3: the second row of sub-tabs left no room for 8 in one column)
+        r:SetPoint("TOPLEFT", idBox, "BOTTOMLEFT", -6 + (i > 4 and 390 or 0), -10 - ((i - 1) % 4) * 26)
         r.icon = r:CreateTexture(nil, "ARTWORK")
         r.icon:SetSize(22, 22)
         r.icon:SetPoint("LEFT")
@@ -1679,10 +1732,14 @@ local function BuildReagents(page)
     for _, it in ipairs({ c1, c2, c3, c4, spend }) do items[#items + 1] = it end
     ns.reagentChecks = { enabled = c1, always = c2, inCombat = c3, restock = c4, spend = spend }
 
-    -- Sub-tabs: General (ammo), Items (tracked by ID, 1.8.2), then each class
+    -- Sub-tabs: General (ammo), Items (tracked by ID, 1.8.2), then each class that has supplies of its
+    -- own (1.8.3: no Warrior or Hunter tab; a Hunter's ammo is on General)
     local panels, tabBtns = {}, {}
+    local function HasSupplies(class)
+        return class == "WARLOCK" or class == "ROGUE" or #(ns.REAGENTS[class] or {}) > 0
+    end
     local order = { "GENERAL", "ITEMS" }
-    for _, c in ipairs(ns.CLASS_ORDER) do order[#order + 1] = c end
+    for _, c in ipairs(ns.CLASS_ORDER) do if HasSupplies(c) then order[#order + 1] = c end end
     local function ShowClass(class)
         selectedReagentClass = class
         for c, p in pairs(panels) do p:SetShown(c == class) end
@@ -1694,11 +1751,14 @@ local function BuildReagents(page)
         b:SetText(ClassLabel(class))
         local fs = b:GetFontString()
         if fs then fs:SetFontObject("GameFontHighlightSmall") end
-        b:SetPoint("TOPLEFT", 10 + (i - 1) * 62, -150)
+        -- Two rows (1.8.3): General and Items on top, the classes below
+        local topRow = class == "GENERAL" or class == "ITEMS"
+        local col = topRow and (i - 1) or (i - 3)
+        b:SetPoint("TOPLEFT", 10 + col * 62, topRow and -150 or -174)
         b:SetScript("OnClick", function() ShowClass(class) end)
         tabBtns[class] = b
         local panel = CreateFrame("Frame", nil, page)
-        panel:SetPoint("TOPLEFT", 12, -182)
+        panel:SetPoint("TOPLEFT", 12, -206)
         panel:SetPoint("BOTTOMRIGHT", -12, 30)
         panel:Hide()
         panel.fbpShow = function() ShowClass(class) end
@@ -1706,6 +1766,7 @@ local function BuildReagents(page)
         panels[class] = panel
     end
     ns.reagentPanels = panels
+    ns.reagentTabs = tabBtns
 
     -- One counter row: checkbox, icon, name, note, then sliders
     local function CounterRow(panel, y, icon, label, note, getOn, setOn, sliders)
@@ -1840,7 +1901,8 @@ local function BuildReagents(page)
     end
 
     for _, class in ipairs(ns.CLASS_ORDER) do
-        local panel, y = panels[class], 0
+      local panel, y = panels[class], 0
+      if panel then
         if class == "WARLOCK" then
             CounterRow(panel, y, C_Item.GetItemIconByID(ns.SOUL_SHARD_ITEM) or 134075, "Soul Shards", "",
                 function() return ns.db.shardsEnabled end, function(v) ns.db.shardsEnabled = v end,
@@ -1860,16 +1922,14 @@ local function BuildReagents(page)
                   { "Keep (when restocking)", 0, 200, 1, function() return ns.ReagentKeep(e) end, function(v) ns.db.reagents.keep[e.key] = v end } })
             y = y - 64
         end
-        if y == 0 then
-            local t = Text(panel, "GameFontDisableSmall", "This class has no reagents to count.")
-            t:SetPoint("TOPLEFT", 4, -4)
-        end
+      end
     end
 
     refreshers[#refreshers + 1] = function() for _, it in ipairs(items) do it.Refresh() end end
     local note = NoNote(page)
     note:SetPoint("BOTTOMLEFT", 16, 12)
-    ShowClass(selectedReagentClass or ns.playerClass or "GENERAL")
+    local start = selectedReagentClass or ns.playerClass
+    ShowClass(panels[start] and start or "GENERAL")
 end
 
 -- General > "Warnings and sounds": warnings before buffs run out (every reminder that has a timer)
@@ -1945,11 +2005,19 @@ function ns.BuildSkyborneExtras(parent)
     local ss = MakeSlider(box, "Top up when less than this many minutes left", 0, 60, 5,
         function() return ns.db.skyborne.topUp end, function(v) ns.db.skyborne.topUp = v; ns.RequestBuffUpdate() end)
     ss:SetPoint("TOPLEFT", s0, "BOTTOMLEFT", 8, -24)
-    local s1 = MakeCheck(box, "Play the sound when I arrive", function() return ns.db.skyborne.sound end,
+    local s1 = MakeCheck(box, "Play a sound when I arrive", function() return ns.db.skyborne.sound end,
         function(v) ns.db.skyborne.sound = v end)
-    s1:SetPoint("LEFT", ss, "RIGHT", 40, 4)
+    s1:SetPoint("TOPLEFT", ss, "BOTTOMLEFT", -12, -18)
     items[#items + 1] = s0; items[#items + 1] = ss; items[#items + 1] = s1
-    ns.skyborneChecks = { enabled = s0, topUp = ss, sound = s1 }
+    -- Which sound (1.8.3): the shared list, like Buff Expiration
+    local picker = MakeSoundPicker(box, items, function() return ns.AllWarnSounds() end,
+        function() local c = ns.SkyborneSoundChoice(); return c and c.key end,
+        function(key) ns.db.skyborne.soundKey = key; ns.PlaySoundEntry(ns.SkyborneSoundChoice()) end,
+        function() local c = ns.SkyborneSoundChoice(); return c and c.label or "" end)
+    picker:SetPoint("LEFT", s1.labelText, "RIGHT", 10, 0)
+    local play = MakeButton(box, "Play", 50, function() ns.PlaySoundEntry(ns.SkyborneSoundChoice()) end)
+    play:SetPoint("LEFT", picker, "RIGHT", 6, 0)
+    ns.skyborneChecks = { enabled = s0, topUp = ss, sound = s1, picker = picker, play = play }
     local note = NoNote(box)
     note:SetJustifyH("LEFT")
     note:SetPoint("TOPLEFT", ss, "BOTTOMLEFT", -4, -30)
@@ -1984,19 +2052,9 @@ function ns.BuildGeneralBuffExtras(parent)
         function() return ns.db.general.gatherTracking end, function(v) ns.db.general.gatherTracking = v end)
     local trackNote = NoNote(box)
     trackNote:SetPoint("TOPLEFT", tracking, "BOTTOMLEFT", 30, 0)
-    local food = Row(tracking, -14, ns.FOOD_REMINDER_ICON, "Missing food buff (Well Fed)",
-        function() return ns.db.general.food end, function(v) ns.db.general.food = v end)
-    -- Indented under the food row, like "Don't remind me at max level" under Well Rested
-    local foodInst = MakeCheck(box, "Only in dungeons and raids", function() return ns.db.general.foodInstancesOnly end,
-        function(v) ns.db.general.foodInstancesOnly = v; ns.RequestBuffUpdate() end)
-    foodInst:SetPoint("TOPLEFT", food, "BOTTOMLEFT", 30, -2)
-    items[#items + 1] = foodInst
-    local foodNote = NoNote(box)
-    foodNote:SetPoint("LEFT", foodInst.labelText, "RIGHT", 8, 0)
-    local rested = Row(food, -6, ns.RESTED_REMINDER_ICON, "Missing sleeping bag buff (Well Rested)",
+    -- (The food reminder moved to Consumables > Food in 1.8.3.)
+    local rested = Row(tracking, -14, ns.RESTED_REMINDER_ICON, "Missing sleeping bag buff (Well Rested)",
         function() return ns.db.general.rested end, function(v) ns.db.general.rested = v end)
-    rested:ClearAllPoints()
-    rested:SetPoint("TOPLEFT", foodInst, "BOTTOMLEFT", -30, -6)
     local hideMax = MakeCheck(box, "Don't remind me at max level", function() return ns.db.general.restedHideMax end,
         function(v) ns.db.general.restedHideMax = v; ns.RequestBuffUpdate() end)
     hideMax:SetPoint("TOPLEFT", rested, "BOTTOMLEFT", 30, -2)

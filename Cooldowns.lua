@@ -123,17 +123,20 @@ end
 local function ReadSpell(id)
     if C_Spell and C_Spell.GetSpellCooldown then
         local ok, info = pcall(C_Spell.GetSpellCooldown, id)
-        if ok and type(info) == "table" then return info.startTime, info.duration end
+        if ok and type(info) == "table" then return ns.CooldownStart(info.startTime), info.duration end
         return nil
     end
-    if GetSpellCooldown then return GetSpellCooldown(id) end
+    if GetSpellCooldown then
+        local start, duration = GetSpellCooldown(id)
+        return ns.CooldownStart(start), duration
+    end
 end
 
 local function ReadItem(id)
     local fn = (C_Container and C_Container.GetItemCooldown) or (C_Item and C_Item.GetItemCooldown) or GetItemCooldown
     if not fn then return nil end
     local ok, start, duration = pcall(fn, id)
-    if ok then return start, duration end
+    if ok then return ns.CooldownStart(start), duration end
 end
 
 -- The cooldown's length when the game won't say: seen out of combat, else the game's base

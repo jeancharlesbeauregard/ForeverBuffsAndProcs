@@ -388,6 +388,12 @@ end
 
 function ns.IsTradeCDLearned(entry)
     if entry.item then return C_Item.GetItemCount(entry.item) > 0 end
+    if entry.talent then -- Legacy talent: only while specced into it
+        for _, id in ipairs(EntrySpells(entry)) do
+            if IsPlayerSpell and IsPlayerSpell(id) then return true end
+        end
+        return false
+    end
     if CharData().seen[entry.key] then return true end
     for _, id in ipairs(EntrySpells(entry)) do
         if IsPlayerSpell and IsPlayerSpell(id) then return true end
@@ -416,14 +422,16 @@ local function GameRemaining(entry)
     local now = GetTime()
     if entry.item then
         local start, duration = C_Container.GetItemCooldown(entry.item)
-        if start and duration and duration > 2 then return start + duration - now end
+        if start and duration and duration > 2 then
+            return math.max(0, math.min(duration, ns.CooldownStart(start) + duration - now))
+        end
         return 0
     end
     local best = 0
     for _, id in ipairs(EntrySpells(entry)) do
         local info = C_Spell.GetSpellCooldown(id)
         if info and info.duration and not ns.IsSecret(info.duration) and info.duration > 2 then
-            local left = info.startTime + info.duration - now
+            local left = math.min(info.duration, ns.CooldownStart(info.startTime) + info.duration - now)
             -- grouped transmutes share one cooldown: take the longest that's running
             if left > best then best = left end
         end
@@ -447,7 +455,12 @@ local function OnCraftSucceeded(spellID)
             if id == spellID then
                 local c = CharData()
                 c.seen[entry.key] = true
-                c.expiry[entry.key] = time() + entry.hours * 3600
+                local secs = entry.hours and entry.hours * 3600
+                if not secs and GetSpellBaseCooldown then -- no length in Data.lua: the game's (ms)
+                    local ok, ms = pcall(GetSpellBaseCooldown, id)
+                    if ok and type(ms) == "number" and not ns.IsSecret(ms) and ms > 0 then secs = ms / 1000 end
+                end
+                c.expiry[entry.key] = secs and (time() + secs) or nil
                 C_Timer.After(1, ns.UpdateTradeCooldowns)
                 return
             end
@@ -588,7 +601,7 @@ local function CastAction(entry)
         end
     end
     -- Crafted before on this character but the game doesn't list the recipe as a known spell: try anyway
-    if CharData().seen[entry.key] then
+    if CharData().seen[entry.key] and not entry.talent then
         for _, id in ipairs(spells) do
             local name = ns.SpellName(id)
             if name then return nil, id, nil, name end
@@ -701,6 +714,7 @@ function ns.InitUtilities()
     ev:RegisterEvent("BAG_UPDATE_COOLDOWN")
     ev:RegisterEvent("PLAYER_REGEN_ENABLED")
     pcall(ev.RegisterEvent, ev, "TRADE_SKILL_SHOW")
+    ev:RegisterEvent("SPELLS_CHANGED") -- a Legacy talent learned or respecced away
     -- Cooldowns run out without any event: check now and then (cheap, out of combat only)
     C_Timer.NewTicker(30, function()
         if not InCombatLockdown() then ns.UpdateTradeCooldowns() end

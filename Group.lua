@@ -475,7 +475,7 @@ end
 local function ItemCooldownLeft(itemID)
     local ok, start, duration = pcall(C_Container.GetItemCooldown, itemID)
     if ok and type(start) == "number" and type(duration) == "number" and not ns.IsSecret(duration) and duration > 2 then
-        return start + duration - GetTime()
+        return ns.CooldownStart(start) + duration - GetTime()
     end
     return 0
 end

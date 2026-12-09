@@ -92,8 +92,11 @@ ns.SOUL_SHARD_ITEM = 6265
 ns.GATHER_TRACKING = { 2383, 2580 }
 
 -- Profession cooldowns watched by the minimap button. Only ones you've learned are shown.
--- hours = Forever's cooldown, only used as a fallback when the game doesn't report the cooldown.
+-- hours = Forever's cooldown, only used as a fallback when the game doesn't report the cooldown
+--   (left out: the spell's base cooldown from the game is saved instead).
 -- default = false: tracked but off unless you turn it on (1-hour transmutes would glow all day).
+-- talent = true: a talent (Legacy tree): listed only while the spell is known right now, so
+--   respeccing out of it removes it (casting it before doesn't count as "learned").
 ns.TRADE_CDS = {
     { key = "arcanite",  spell = 17187,   hours = 47, fallback = "Transmute: Arcanite" },
     { key = "legionite", spell = 1317279, hours = 47, fallback = "Transmute: Legionite" },
@@ -104,6 +107,8 @@ ns.TRADE_CDS = {
     { key = "mooncloth",  spell = 18560, hours = 95, fallback = "Mooncloth" },
     { key = "rugged_hide", spell = 19566, hours = 71, fallback = "Cure Rugged Hide" },
     { key = "salt_shaker", item = 15846, hours = 71, fallback = "Salt Shaker" },
+    -- Legacy talent (1.8.3): only while specced into it
+    { key = "dedicated_study", spell = 1225469, talent = true, fallback = "Dedicated Study" },
 }
 
 ns.MINIMAP_ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
@@ -699,28 +704,37 @@ ns.SKYBORNE = {
     items    item IDs in this slot (any order; the picker sorts by name)
     note     a few examples for the options
 ]]
+-- Consumables tab (1.8.3): a title per type, its items under it, in two columns (col 1 = left).
+-- Each slot below has a type; Food is the buff food reminder (moved from Buffs > General).
+ns.CONSUMABLE_TYPES = {
+    { key = "food", label = "Food", col = 1 },
+    { key = "flasks", label = "Flasks", col = 1 },
+    { key = "potions", label = "Potions", col = 1 },
+    { key = "other", label = "Other", col = 1 },
+    { key = "elixirs", label = "Elixirs", col = 2 },
+}
 ns.CONSUMABLE_SLOTS = {
-    { key = "flask", label = "Flask", noun = "flask", note = "Titans, Distilled Wisdom, Supreme Power, Chromatic Resistance",
+    { key = "flask", type = "flasks", label = "Flask", noun = "flask", note = "Titans, Distilled Wisdom, Supreme Power, Chromatic Resistance",
       items = { 13510, 13511, 13512, 13513 } },
-    { key = "agility", label = "Agility elixir", noun = "agility elixir", note = "Mongoose, Greater Agility",
+    { key = "agility", type = "elixirs", label = "Agility elixir", noun = "agility elixir", note = "Mongoose, Greater Agility",
       items = { 13452, 9187, 8949, 3390, 2457 } },
-    { key = "strength", label = "Strength", noun = "strength elixir", note = "Giants, Juju Power",
+    { key = "strength", type = "elixirs", label = "Strength", noun = "strength elixir", note = "Giants, Juju Power",
       items = { 9206, 12451, 3391, 2454 } },
-    { key = "attack_power", label = "Attack power", noun = "attack power item", note = "Juju Might, Winterfall Firewater",
+    { key = "attack_power", type = "elixirs", label = "Attack power", noun = "attack power item", note = "Juju Might, Winterfall Firewater",
       items = { 12460, 12820 } },
-    { key = "spell_power", label = "Spell power", noun = "spell power elixir", note = "Greater Arcane, Shadow Power, Greater Firepower, Frost Power",
+    { key = "spell_power", type = "elixirs", label = "Spell power", noun = "spell power elixir", note = "Greater Arcane, Shadow Power, Greater Firepower, Frost Power",
       items = { 13454, 9155, 9264, 21546, 6373, 17708 } },
-    { key = "armor", label = "Armor", noun = "defense elixir", note = "Superior Defense, Greater Defense",
+    { key = "armor", type = "elixirs", label = "Armor", noun = "defense elixir", note = "Superior Defense, Greater Defense",
       items = { 13445, 8951, 3389, 5997 } },
-    { key = "health", label = "Health", noun = "health elixir", note = "Fortitude, Major Troll's Blood, Gift of Arthas",
+    { key = "health", type = "elixirs", label = "Health", noun = "health elixir", note = "Fortitude, Major Troll's Blood, Gift of Arthas",
       items = { 3825, 20004, 3826, 9088 } },
-    { key = "mana", label = "Mana", noun = "mana elixir", note = "Mageblood Potion, Elixir of Sages",
+    { key = "mana", type = "elixirs", label = "Mana", noun = "mana elixir", note = "Mageblood Potion, Elixir of Sages",
       items = { 20007, 13447 } },
-    { key = "zanza", label = "Zanza", noun = "Zanza potion", note = "Spirit, Swiftness, Sheen of Zanza",
+    { key = "zanza", type = "potions", label = "Zanza", noun = "Zanza potion", note = "Spirit, Swiftness, Sheen of Zanza",
       items = { 20079, 20081, 20080 } },
-    { key = "blasted_lands", label = "Blasted Lands", noun = "Blasted Lands buff", note = "R.O.I.D.S., Lung Juice, Cerebral Cortex, Scorpok, Gizzard Gum",
+    { key = "blasted_lands", type = "other", label = "Blasted Lands", noun = "Blasted Lands buff", note = "R.O.I.D.S., Lung Juice, Cerebral Cortex, Scorpok, Gizzard Gum",
       items = { 8410, 8411, 8412, 8423, 8424 } },
-    { key = "protection", label = "Protection potion", noun = "protection potion", note = "Greater Fire/Shadow/Nature/Frost/Arcane Protection, Free Action",
+    { key = "protection", type = "potions", label = "Protection potion", noun = "protection potion", note = "Greater Fire/Shadow/Nature/Frost/Arcane Protection, Free Action",
       items = { 13457, 13459, 13458, 13456, 13461, 6049, 5634 } },
 }
 
@@ -740,6 +754,15 @@ ns.CREDITS = {
 
 -- What's New: newest first. Each version keeps a short list of plain-language notes.
 ns.CHANGELOG = {
+    { version = "1.8.3", notes = {
+        "Dedicated Study (Legacy talent) is now a tracked profession cooldown, shown only while you're specced into it.",
+        "Profession cooldowns moved to Cooldowns > Professions (from Utilities).",
+        "Buffs, Cooldowns and Supplies: sub-tabs in two rows, with General, Racials and Professions (or Items) on top and the classes below.",
+        "Consumables tab grouped by type in two columns (Food, Flasks, Potions, Other, Elixirs). The food reminder moved here from Buffs > General.",
+        "Skyborne racials: the reminder and its sound are for Skyborne characters only, and the sound is picked from a dropdown.",
+        "Supplies: no more empty Warrior and Hunter sub-tabs.",
+        "Fix: long cooldowns started before your computer was last restarted showed about 1,193 hours too many (e.g. Mooncloth at 1249h).",
+    } },
     { version = "1.8.2", notes = {
         "Track any item by its ID (Supplies > Items), for any class: Packets of Tharlendris Seeds, Un'Goro Soil and so on. Each one shows with your supplies when you're low, with its own Warn below and Keep amounts (restocking buys it only when Keep is above 0).",
         "Soulstone reminder for Warlocks in a group (Group buffs > Warlock): an icon when your Soulstone isn't on anyone or is running out. The click puts it on the names you typed, else a healer, else you, and creates a soulstone first if you have none. Option: only in dungeons and raids.",
