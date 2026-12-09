@@ -19,6 +19,9 @@ jobs:
 
       - name: Package and Upload to CurseForge and Wago
         uses: BigWigsMods/packager@v2
+        with:
+          # Zip name : display name on CurseForge and Wago
+          args: -n "ForeverBuffsAndProcs-{project-version}:Forever Buffs and Procs"
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
           WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }} # uploads to Wago (X-Wago-ID in the .toc)
