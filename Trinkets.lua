@@ -295,6 +295,7 @@ local function ComputeNeeds()
                         tip = "Click to equip in " .. ns.TrinketSlotLabel(slot):lower() .. ".",
                         slot = slot,
                         key = entry.key,
+                        mountedOnly = entry.mounted or nil, -- shown by the game only while mounted (1.8.4)
                     }
                     reason = "SHOW (slot " .. slot .. ")"
                 end
@@ -364,7 +365,22 @@ function ns.UpdateTrinkets()
     end
     shown = math.min(#needs, MAX_BUTTONS)
     for i, b in ipairs(buttons) do
-        if i <= shown then ns.ApplyReminderButton(b, needs[i]) else b:Hide() end
+        -- A mounted trinket's icon (Desert Rose, Carrot on a Stick) is shown by the game only while you're
+        -- mounted (1.8.4): its own state driver acts at once, even in combat. Our update can't touch secure
+        -- buttons in combat, so after being dismounted in a fight the icon was still set up when combat
+        -- ended, and flashed until this update ran. Other icons, and unused buttons, have no driver.
+        if i <= shown then
+            ns.ApplyReminderButton(b, needs[i])
+            if needs[i].mountedOnly then
+                RegisterStateDriver(b, "visibility", "[nomounted] hide; show")
+            else
+                UnregisterStateDriver(b, "visibility")
+                b:Show()
+            end
+        else
+            UnregisterStateDriver(b, "visibility")
+            b:Hide()
+        end
     end
     ns.LayoutTrinkets()
 end

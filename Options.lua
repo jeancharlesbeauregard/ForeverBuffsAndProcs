@@ -748,8 +748,13 @@ local function BuildUtilities(page)
     local sb = Check("Quest objects", function() return Sp().objects end,
         function(v) Sp().objects = v; ns.ApplyNodeSparkles() end)
     sb:SetPoint("LEFT", so.labelText, "RIGHT", 20, 0)
-    ns.sparkleChecks = { sq, sh, so, sb }
-    local leftBottom = 272 -- where the left column ends
+    local sl = Check("Outline the node (instead of a star)", function() return Sp().outline end,
+        function(v) Sp().outline = v; ns.UpdateNodeSparkle() end)
+    sl:SetPoint("TOPLEFT", sh, "BOTTOMLEFT", 0, -2)
+    HoverTip(sl, "The game outlines the herb, vein or quest object you'd interact with, in its real shape. "
+        .. "Quest items keep their sparkles: the outline is only on while you're at a node.")
+    ns.sparkleChecks = { sq, sh, so, sb, sl }
+    local leftBottom = 298 -- where the left column ends
 
 
     refreshers[#refreshers + 1] = function()
@@ -1242,12 +1247,84 @@ local function BuildConsumables(page)
         colY[col] = colY[col] - GAP
     end
     ns.consumableTitles = titles
+
+    -- Added by item ID (1.8.4): the bottom of the left column. Title with the ID box and Add on its
+    -- line, then up to 4 compact rows (icon, name, On weapon, count, Remove). Rows stay out of Search.
+    local addT = Text(page, "GameFontNormal", "Added by ID")
+    addT:SetPoint("TOPLEFT", page, "TOPLEFT", colX[1], colY[1] - 4)
+    titles.custom = addT
+    Searchable(addT, "Added by ID", page)
+    local idBox = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
+    idBox:SetSize(70, 22)
+    idBox:SetAutoFocus(false)
+    idBox:SetNumeric(true)
+    idBox:SetMaxLetters(9)
+    idBox:SetPoint("LEFT", addT, "RIGHT", 12, 0)
+    local cStatus = Text(page, "GameFontHighlightSmall", "")
+    local function AddIt()
+        local ok, err = ns.AddCustomConsumable(idBox:GetText())
+        if ok then idBox:SetText(""); cStatus:SetText("") else cStatus:SetText("|cffff6060" .. err .. "|r") end
+        idBox:ClearFocus()
+        ns.RefreshOptions()
+    end
+    local cAdd = MakeButton(page, "Add item", 70, AddIt)
+    cAdd:SetPoint("LEFT", idBox, "RIGHT", 6, 0)
+    HoverTip(cAdd, "Type an item ID and add it: a buff item (food, elixir, scroll...) shows while its buff is missing, "
+        .. "an oil or stone while your weapon has no enchant. Tick \"On weapon\" if it goes on the weapon.")
+    cStatus:SetPoint("TOPLEFT", addT, "BOTTOMLEFT", 0, -6)
+    idBox:SetScript("OnEnterPressed", AddIt)
+    idBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    local before = #searchables
+    local cRows = {}
+    local function CEntry(r) return r.index and ns.CustomConsumables()[r.index] end
+    for i = 1, ns.MAX_CUSTOM_CONSUMABLES do
+        local r = CreateFrame("Frame", nil, page)
+        r:SetSize(390, 24)
+        r:SetPoint("TOPLEFT", page, "TOPLEFT", colX[1], colY[1] - 4 - TITLE - 14 - (i - 1) * 26)
+        r.icon = r:CreateTexture(nil, "ARTWORK")
+        rawset(r.icon, "fbpOwn", true)
+        r.icon:SetSize(20, 20)
+        r.icon:SetPoint("LEFT", 0, 0)
+        r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        r.name = Text(r, "GameFontHighlight", "")
+        r.name:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
+        r.name:SetWidth(128)
+        r.name:SetJustifyH("LEFT")
+        r.name:SetWordWrap(false)
+        r.weapon = MakeCheck(r, "On weapon", function() local c = CEntry(r); return c and c.weapon or false end,
+            function(v) local c = CEntry(r); if c then c.weapon = v or nil; ns.RequestBuffUpdate() end end)
+        r.weapon:SetPoint("LEFT", r.icon, "RIGHT", 138, 0)
+        r.count = Text(r, "GameFontHighlightSmall", "")
+        r.count:SetPoint("LEFT", r.icon, "RIGHT", 236, 0)
+        r.remove = MakeButton(r, "Remove", 62, function()
+            if r.index then ns.RemoveCustomConsumable(r.index); ns.RefreshOptions() end
+        end)
+        r.remove:SetPoint("RIGHT", r, "RIGHT", 0, 0)
+        cRows[i] = r
+    end
+    for j = #searchables, before + 1, -1 do searchables[j] = nil end
+    ns.consumableCustomRows, ns.consumableIDBox, ns.consumableAddButton, ns.consumableIDStatus = cRows, idBox, cAdd, cStatus
+
     refreshers[#refreshers + 1] = function()
         for _, it in ipairs(items) do it.Refresh() end
         for _, r in ipairs(rows) do
             local n = #ns.ConsumableItems("slot_" .. r.slot.key)
             r.status:SetText(n > 0 and ("|cffffd100" .. n .. " in bags|r") or "")
         end
+        local list = ns.CustomConsumables()
+        for i, r in ipairs(cRows) do
+            local c = list[i]
+            r.index = c and i or false
+            r:SetShown(c ~= nil)
+            if c then
+                r.icon:SetTexture(C_Item.GetItemIconByID(c.id) or 134400)
+                r.name:SetText(C_Item.GetItemNameByID(c.id) or ("item " .. c.id))
+                r.weapon.Refresh()
+                local n = C_Item.GetItemCount(c.id)
+                r.count:SetText(n > 0 and ("|cffffd100" .. n .. " in bags|r") or "")
+            end
+        end
+        if #list >= ns.MAX_CUSTOM_CONSUMABLES then cAdd:Disable() else cAdd:Enable() end
     end
     local note = NoNote(page)
     note:SetJustifyH("LEFT")
@@ -1999,16 +2076,17 @@ function ns.BuildSkyborneExtras(parent)
     -- Skyborne racials
     local hs = Text(box, "GameFontNormalLarge", "Skyborne racials")
     hs:SetPoint("TOPLEFT", 0, 0)
-    local s0 = MakeCheck(box, "Remind me at ley lines and convergences", function() return ns.db.skyborne.enabled end,
+    -- 1.8.4: one reminder while Attuned / Charged is missing; the top-up slider and the at-the-spot
+    -- check were removed (the addon can't tell where ley lines and convergences are)
+    local s0 = MakeCheck(box, "Remind me when Attuned or Charged is missing", function() return ns.db.skyborne.enabled end,
         function(v) ns.db.skyborne.enabled = v; ns.RequestBuffUpdate() end)
     s0:SetPoint("TOPLEFT", hs, "BOTTOMLEFT", -4, -6)
-    local ss = MakeSlider(box, "Top up when less than this many minutes left", 0, 60, 5,
-        function() return ns.db.skyborne.topUp end, function(v) ns.db.skyborne.topUp = v; ns.RequestBuffUpdate() end)
-    ss:SetPoint("TOPLEFT", s0, "BOTTOMLEFT", 8, -24)
-    local s1 = MakeCheck(box, "Play a sound when I arrive", function() return ns.db.skyborne.sound end,
+    HoverTip(s0, "An icon in the buff row while the 1-hour buff is gone. Click it once you're on a leyline "
+        .. "(Read Leyline) or an elemental convergence (Skysight).")
+    local s1 = MakeCheck(box, "Play a sound when it runs out", function() return ns.db.skyborne.sound end,
         function(v) ns.db.skyborne.sound = v end)
-    s1:SetPoint("TOPLEFT", ss, "BOTTOMLEFT", -12, -18)
-    items[#items + 1] = s0; items[#items + 1] = ss; items[#items + 1] = s1
+    s1:SetPoint("TOPLEFT", s0, "BOTTOMLEFT", 0, -4)
+    items[#items + 1] = s0; items[#items + 1] = s1
     -- Which sound (1.8.3): the shared list, like Buff Expiration
     local picker = MakeSoundPicker(box, items, function() return ns.AllWarnSounds() end,
         function() local c = ns.SkyborneSoundChoice(); return c and c.key end,
@@ -2017,7 +2095,7 @@ function ns.BuildSkyborneExtras(parent)
     picker:SetPoint("LEFT", s1.labelText, "RIGHT", 10, 0)
     local play = MakeButton(box, "Play", 50, function() ns.PlaySoundEntry(ns.SkyborneSoundChoice()) end)
     play:SetPoint("LEFT", picker, "RIGHT", 6, 0)
-    ns.skyborneChecks = { enabled = s0, topUp = ss, sound = s1, picker = picker, play = play }
+    ns.skyborneChecks = { enabled = s0, sound = s1, picker = picker, play = play }
     local note = NoNote(box)
     note:SetJustifyH("LEFT")
     note:SetPoint("TOPLEFT", ss, "BOTTOMLEFT", -4, -30)

@@ -431,7 +431,8 @@ local function MakeNeed(key, spellID, missing, castID, how, label, buffName)
 end
 
 ---------------------------------------------------------------------------
--- Warlock: Soulstone (1.8.2). Keep yours on someone: the names typed in, else a healer, else you.
+-- Warlock: Soulstone (1.8.2). Keep yours on someone: the names typed in, else a healer, else anyone who
+-- can resurrect (1.8.4), else you.
 ---------------------------------------------------------------------------
 local function Squash(s) return (s:lower():gsub("[%s%-]", "")) end
 
@@ -472,10 +473,12 @@ local function KnownCreateSoulstone()
     end
 end
 
+-- Seconds left on an item's cooldown (0 = ready), and its start and length
 local function ItemCooldownLeft(itemID)
     local ok, start, duration = pcall(C_Container.GetItemCooldown, itemID)
     if ok and type(start) == "number" and type(duration) == "number" and not ns.IsSecret(duration) and duration > 2 then
-        return ns.CooldownStart(start) + duration - GetTime()
+        start = ns.CooldownStart(start)
+        return start + duration - GetTime(), start, duration
     end
     return 0
 end
@@ -499,6 +502,23 @@ local function SelfRecord()
     return r
 end
 
+-- Can the soulstone reach this player? (1.8.4 fix) By the soulstone item's own range, else the party
+-- range check. Not Create Soulstone's range: it has no target, so the game said "out of range" for
+-- every other player, and the stone always went on you.
+local function StoneInRange(r, stone)
+    if r.self then return true end
+    if r.sim then return r.inRange() end
+    if stone and C_Item and C_Item.IsItemInRange then
+        local ok, v = pcall(C_Item.IsItemInRange, stone, r.unit)
+        if ok and type(v) == "boolean" and not ns.IsSecret(v) then return v end
+    end
+    if UnitInRange then
+        local ok, v, checked = pcall(UnitInRange, r.unit)
+        if ok and checked and not ns.IsSecret(v) then return v and true or false end
+    end
+    return true -- can't tell: let the click try
+end
+
 local function SoulstoneNeed(everyone)
     local o = ns.db.group.soulstone
     if not o or not o.enabled then return nil, "off" end
@@ -517,6 +537,7 @@ local function SoulstoneNeed(everyone)
         if type(a) == "table" and a.mine then holder, aura = r, a break end
     end
     local target, left, far = nil, nil, {}
+    local stone = SoulstoneItem()
     if holder then
         left = ns.ExpiringLeft(aura.expires, aura.duration)
         if not left then
@@ -524,9 +545,10 @@ local function SoulstoneNeed(everyone)
             return nil, "on " .. holder.name .. t
         end
         if not Usable(holder) then return nil, "on " .. holder.name .. ", running out (dead or offline)" end
-        if holder.inRange(createID) then target = holder else far[1] = holder.name end
+        if StoneInRange(holder, stone) then target = holder else far[1] = holder.name end
     else
-        -- Who gets it: the typed names in order, then healers, then you; never someone with a stone already
+        -- Who gets it: the typed names in order, then healers; never someone with a stone already.
+        -- You only when the group has nobody of those (1.8.4: not when your healer is just out of range).
         local wanted = {}
         for name in (o.names or ""):gmatch("[^,]+") do
             name = name:gsub("^%s+", ""):gsub("%s+$", "")
@@ -540,21 +562,37 @@ local function SoulstoneNeed(everyone)
         end
         for _, r in ipairs(everyone) do if not r.self and r.healer then order[#order + 1] = r end end
         for _, r in ipairs(everyone) do if not r.self and not r.healer and IsHealerRecord(r) then order[#order + 1] = r end end
-        for _, r in ipairs(everyone) do if r.self then order[#order + 1] = r end end
-        for _, r in ipairs(order) do
-            if Usable(r) and not r.pet and SoulstoneAura(r.auras) == nil and r.auras then
-                if r.inRange(createID) then target = r break end
-                far[#far + 1] = r.name
+        -- then anyone who can resurrect, even marked as damage or tank (a Shadow Priest, a Paladin tank...)
+        local listed = {}
+        for _, r in ipairs(order) do listed[r] = true end
+        for _, c in ipairs(ns.SOULSTONE.healers) do
+            for _, r in ipairs(everyone) do
+                if not r.self and not listed[r] and r.class == c then order[#order + 1] = r; listed[r] = true end
             end
+        end
+        local function Pick(list)
+            for _, r in ipairs(list) do
+                if Usable(r) and not r.pet and SoulstoneAura(r.auras) == nil and r.auras then
+                    if StoneInRange(r, stone) then return r end
+                    far[#far + 1] = r.name
+                end
+            end
+        end
+        target = Pick(order)
+        if not target and #far == 0 then -- nobody named, no healer and nobody who can resurrect: you
+            local mine = {}
+            for _, r in ipairs(everyone) do if r.self then mine[1] = r end end
+            target = Pick(mine)
         end
         if not target and #far == 0 then return nil, "everyone it could go on has a Soulstone" end
     end
 
-    local stone = SoulstoneItem()
-    if stone and ItemCooldownLeft(stone) > 0 then
-        return nil, "soulstone on cooldown (" .. ns.FormatLeft(ItemCooldownLeft(stone)) .. ")"
-    end
     local need = { key = "soulstone", texture = (stone and C_Item.GetItemIconByID(stone)) or ns.SpellTexture(createID) or ns.SOULSTONE.icon }
+    -- On cooldown: hidden (the author's choice, 1.8.4); it comes back with the gold glow when ready
+    local cdLeft = stone and ItemCooldownLeft(stone) or 0
+    if cdLeft > 0 then
+        return nil, "soulstone on cooldown (" .. ns.FormatLeft(cdLeft) .. "): hidden until ready"
+    end
     if left then
         need.expiring = { expires = aura.expires, duration = aura.duration, left = left }
         need.warnIDs = { "soulstone:" .. holder.name .. "@" .. math.floor(aura.expires) }
@@ -567,6 +605,7 @@ local function SoulstoneNeed(everyone)
         return need, "missing, nobody in range (" .. table.concat(far, ", ") .. ")"
     end
     local who = target.self and "yourself" or target.name
+    need.readyGlow = not left or nil -- off cooldown and missing: the gold glow (running low keeps the warning look)
     if stone then
         need.itemID = stone
         need.tip = what .. "\nClick: Soulstone " .. who .. "."

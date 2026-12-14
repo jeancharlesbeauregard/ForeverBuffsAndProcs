@@ -460,18 +460,31 @@ end
 ---------------------------------------------------------------------------
 -- Skyborne racials: cast at a ley line / elemental convergence for the 1-hour buff
 ---------------------------------------------------------------------------
-local arrived = {} -- [key] = true while you're at the spot and the sound has played
 
 -- Is this character a Skyborne? (1.8.3: the reminder and its sound are for Skyborne only)
--- By the race's name or file name, ignoring case, spaces and hyphens.
+-- By the race's name or file name, ignoring case, spaces and hyphens: Blizzard calls them "High Order
+-- Skyborne" (Alliance) and "Windshaper Skyborne" (Horde), and the game may report only "High Order"
+-- or "Windshaper" (1.8.4 fix: only "Skyborne" was accepted, which may have hidden the reminder from
+-- a High Order Skyborne). Knowing one of the Skyborne racials counts too: no other race learns them.
+ns.SKYBORNE_RACES = { "skyborne", "highorder", "windshaper" }
 function ns.IsSkyborne()
-    if not UnitRace then return false end
-    local ok, name, file = pcall(UnitRace, "player")
-    if not ok then return false end
-    for _, v in ipairs({ name, file }) do
-        if type(v) == "string" and not ns.IsSecret(v) and v:lower():gsub("[%s%-]", ""):find("skyborne", 1, true) then
-            return true
+    if UnitRace then
+        local ok, name, file = pcall(UnitRace, "player")
+        if ok then
+            for _, v in ipairs({ name, file }) do
+                if type(v) == "string" and not ns.IsSecret(v) then
+                    local squashed = v:lower():gsub("[%s%-]", "")
+                    for _, r in ipairs(ns.SKYBORNE_RACES) do
+                        if squashed:find(r, 1, true) then return true end
+                    end
+                end
+            end
         end
+    end
+    local known = ns.known or ns.ScanSpellbook()
+    for _, e in ipairs(ns.SKYBORNE) do
+        for _, n in ipairs(e.spells) do if known[n] then return true end end
+        for _, id in ipairs(e.ids or {}) do if IsPlayerSpell and IsPlayerSpell(id) then return true end end
     end
     return false
 end
@@ -489,6 +502,11 @@ function ns.PlaySkyborneSound()
     return ns.PlaySoundEntry(ns.SkyborneSoundChoice())
 end
 
+-- Skyborne racials (1.8.4, simplified): an icon while the 1-hour buff (Attuned / Charged) is missing,
+-- anywhere. Click it on a leyline / convergence. The addon can't tell where those are (Forever gives
+-- no buff there, and spotting the "Leyline" object didn't work in game), so finding the spot and
+-- the "top up" timing were removed. Sound: once when the buff runs out (not at login).
+local hadBuff = {} -- [entry key] = true while the buff was seen on you this session
 local function SkyborneNeeds(auraMap)
     local needs, why = {}, {}
     local s = ns.db.skyborne
@@ -497,7 +515,11 @@ local function SkyborneNeeds(auraMap)
     for _, e in ipairs(ns.SKYBORNE) do
         local spell
         for _, n in ipairs(e.spells) do if known[n] then spell = known[n] break end end
-        local place = AuraKey(auraMap, e.places)
+        if not spell then -- by spell ID too
+            for _, id in ipairs(e.ids or {}) do
+                if IsPlayerSpell and IsPlayerSpell(id) then spell = { id = id } break end
+            end
+        end
         local reason
         if not s.enabled then
             reason = "off"
@@ -506,27 +528,25 @@ local function SkyborneNeeds(auraMap)
             reason = "not Skyborne (race: " .. tostring(race) .. ")"
         elseif not spell then
             reason = "racial not known"
-        elseif not place then
-            reason = "not at the spot"
         else
             local buff = AuraKey(auraMap, e.buffs)
-            local t = buff and ns.auraTimes and ns.auraTimes[buff]
-            local left = t and type(t[1]) == "number" and not ns.IsSecret(t[1]) and t[1] > 0 and (t[1] - GetTime()) or nil
-            if buff and (not left or left >= s.topUp * 60) then
-                reason = "at the spot, " .. buff .. " " .. (left and (ns.FormatLeft(left) .. " left") or "active")
+            if buff then
+                local t = ns.auraTimes and ns.auraTimes[buff]
+                local left = t and type(t[1]) == "number" and not ns.IsSecret(t[1]) and t[1] > 0 and (t[1] - GetTime()) or nil
+                reason = buff .. " " .. (left and (ns.FormatLeft(left) .. " left") or "active")
+                hadBuff[e.key] = true
             else
-                local tip = (buff and (buff .. " has " .. ns.FormatLeft(left) .. " left.") or "You're at the right spot!") ..
-                    " Cast now for " .. e.what .. "." .. (e.dismounts and "\nCasting dismounts you." or "")
-                needs[#needs + 1] = { spellID = spell.id, texture = ns.SpellTexture(spell.id), tip = tip, key = "skyborne_" .. e.key,
-                    center = "|cff66ccff!|r" }
-                reason = "SHOW (" .. (buff and "top up" or "missing") .. ")"
-                if not arrived[e.key] then
-                    arrived[e.key] = true
+                local name = ns.SpellName(spell.id) or e.spells[1]
+                needs[#needs + 1] = { spellID = spell.id, texture = ns.SpellTexture(spell.id), key = "skyborne_" .. e.key,
+                    tip = e.buffs[1] .. " is missing. Click on " .. e.where .. " to cast " .. name .. " for " .. e.what:gsub("^[^:]+: ", "") .. "."
+                        .. (e.dismounts and "\nCasting dismounts you." or "") }
+                reason = "SHOW (" .. e.buffs[1] .. " missing)"
+                if hadBuff[e.key] then
+                    hadBuff[e.key] = nil
                     if s.sound then ns.PlaySkyborneSound() end
                 end
             end
         end
-        if reason:sub(1, 4) ~= "SHOW" then arrived[e.key] = nil end
         why[#why + 1] = e.key .. " - " .. reason
     end
     return needs, why
@@ -553,6 +573,41 @@ local function InDungeonOrRaid()
     return inInstance and (kind == "party" or kind == "raid") or false
 end
 
+-- Any temporary enchant on a weapon (oil, stone, poison, imbue): only one fits, so any of them covers
+-- an oil or stone slot (1.8.4)
+local function HasWeaponEnchantAny(hand)
+    if C_Item and C_Item.GetWeaponEnchantInfo then
+        for _, e in ipairs(C_Item.GetWeaponEnchantInfo(hand == "off" and 1 or 0) or {}) do
+            if e.hasEnchant ~= false then return true end
+        end
+        return false
+    elseif GetWeaponEnchantInfo then
+        local ok, hasMain, _, _, _, hasOff = pcall(GetWeaponEnchantInfo)
+        if not ok then return true end
+        if hand == "off" then return hasOff and true or false end
+        return hasMain and true or false
+    end
+    return true -- can't tell: don't nag
+end
+
+-- An oil or stone reminder: the picker's item, then applied to that hand (/use 16 or /use 17)
+local function WeaponConsumable(slot, need, hand)
+    need = ns.ConsumableNeed("slot_" .. slot.key, need)
+    if need.macro then
+        need.macro = need.macro .. "\n/use " .. (hand == "off" and OFF_HAND or MAIN_HAND)
+        need.tip = need.tip:gsub("Click to use it%.", "Click to put it on your " .. (hand == "off" and "off" or "main") .. " hand.")
+    end
+    return need
+end
+
+-- Does the off hand hold a weapon? (not a shield or an off-hand item; item class 2 = weapon)
+local function OffHandIsWeapon()
+    local id = GetInventoryItemID("player", OFF_HAND)
+    if not id then return false end
+    local ok, _, _, _, _, _, classID = pcall(C_Item.GetItemInfoInstant, id)
+    return ok and classID == 2
+end
+
 local function ConsumableSlotNeeds(auraMap)
     local c = ns.db.consumables
     local needs, why = {}, {}
@@ -566,11 +621,43 @@ local function ConsumableSlotNeeds(auraMap)
             reason = "not in a dungeon or raid"
         else
             local active
+            local need = { key = "slot_" .. slot.key, texture = C_Item.GetItemIconByID(slot.items[1]) or 134400 }
+            if slot.weapon then
+                -- an oil or stone: any temporary enchant on a weapon covers it (one per weapon). The main
+                -- hand, and the off hand when it holds a weapon (1.8.4): an icon per hand that needs it.
+                if not GetInventoryItemID("player", MAIN_HAND) then
+                    reason = "no main-hand weapon"
+                elseif HoldingFishingPole() then
+                    reason = "fishing pole"
+                else
+                    local parts = {}
+                    for _, hand in ipairs({ "main", "off" }) do
+                        if hand == "main" or OffHandIsWeapon() then
+                            local where = hand == "main" and "main hand" or "off hand"
+                            local hneed = { key = "slot_" .. slot.key .. (hand == "off" and "_off" or ""), texture = need.texture }
+                            if HasWeaponEnchantAny(hand) then
+                                local expires, duration = WeaponTimes(hand)
+                                if expires and MarkExpiring(hneed, expires, duration, "Your weapon enchant") then
+                                    hneed.tip = "Your " .. where .. " enchant runs out in " .. ns.FormatLeft(hneed.expiring.left) .. "."
+                                    needs[#needs + 1] = WeaponConsumable(slot, hneed, hand)
+                                    parts[#parts + 1] = where .. " running out (" .. ns.FormatLeft(hneed.expiring.left) .. " left)"
+                                else
+                                    parts[#parts + 1] = where .. " active"
+                                end
+                            else
+                                hneed.tip = "No " .. slot.noun .. " on your " .. where .. "."
+                                needs[#needs + 1] = WeaponConsumable(slot, hneed, hand)
+                                parts[#parts + 1] = where .. " missing"
+                            end
+                        end
+                    end
+                    reason = table.concat(parts, ", ")
+                end
+            else
             for _, id in ipairs(slot.items) do
                 local b = ns.ItemBuffName(id)
                 if b and auraMap[b] then active = b break end
             end
-            local need = { key = "slot_" .. slot.key, texture = C_Item.GetItemIconByID(slot.items[1]) or 134400 }
             if active then
                 local t = ns.auraTimes and ns.auraTimes[active]
                 if t and MarkExpiring(need, t[1], t[2], active) then
@@ -585,8 +672,80 @@ local function ConsumableSlotNeeds(auraMap)
                 needs[#needs + 1] = ns.ConsumableNeed("slot_" .. slot.key, need)
                 reason = "missing"
             end
+            end
         end
         why[#why + 1] = slot.key .. " - " .. reason
+    end
+    -- Added by item ID (1.8.4): a buff item or a weapon item, no picker (just that item)
+    for _, cst in ipairs(ns.CustomConsumables()) do
+        local name = C_Item.GetItemNameByID(cst.id) or ("item " .. cst.id)
+        local key = "custom_" .. cst.id
+        local function Need(tip, hand)
+            local count = C_Item.GetItemCount(cst.id)
+            local n = { key = key .. (hand == "off" and "_off" or ""), texture = C_Item.GetItemIconByID(cst.id) or 134400, tip = tip }
+            if count > 0 then
+                n.itemID, n.count = cst.id, count
+                n.macro = "/use item:" .. cst.id .. (hand and ("\n/use " .. (hand == "off" and OFF_HAND or MAIN_HAND)) or "")
+                n.tip = tip .. (hand and ("\nClick to put it on your " .. hand .. " hand.") or "\nClick to use it.")
+            else
+                n.info, n.missingItem = true, true
+                n.tip = tip .. "\nNo " .. name .. " in your bags."
+            end
+            return n
+        end
+        local reason
+        if not here then
+            reason = "not in a dungeon or raid"
+        elseif cst.weapon then
+            if not GetInventoryItemID("player", MAIN_HAND) then
+                reason = "no main-hand weapon"
+            elseif HoldingFishingPole() then
+                reason = "fishing pole"
+            else
+                local parts = {}
+                for _, hand in ipairs({ "main", "off" }) do
+                    if hand == "main" or OffHandIsWeapon() then
+                        local where = hand .. " hand"
+                        if HasWeaponEnchantAny(hand) then
+                            local probe = {}
+                            local expires, duration = WeaponTimes(hand)
+                            if expires and MarkExpiring(probe, expires, duration, "Your weapon enchant") then
+                                local n = Need("Your " .. where .. " enchant runs out in " .. ns.FormatLeft(probe.expiring.left) .. ".", hand)
+                                n.expiring = probe.expiring
+                                needs[#needs + 1] = n
+                                parts[#parts + 1] = where .. " running out"
+                            else
+                                parts[#parts + 1] = where .. " active"
+                            end
+                        else
+                            needs[#needs + 1] = Need("No " .. name .. " on your " .. where .. ".", hand)
+                            parts[#parts + 1] = where .. " missing"
+                        end
+                    end
+                end
+                reason = table.concat(parts, ", ")
+            end
+        else
+            local buff = ns.ItemBuffName(cst.id)
+            if not buff then
+                reason = "its buff isn't known yet (item details loading)"
+            elseif auraMap[buff] then
+                local t = ns.auraTimes and ns.auraTimes[buff]
+                local probe = {}
+                if t and MarkExpiring(probe, t[1], t[2], buff) then
+                    local n = Need(buff .. " runs out in " .. ns.FormatLeft(probe.expiring.left) .. ".")
+                    n.expiring = probe.expiring
+                    needs[#needs + 1] = n
+                    reason = "running out (" .. buff .. ")"
+                else
+                    reason = "active (" .. buff .. ")"
+                end
+            else
+                needs[#needs + 1] = Need("No " .. buff .. " buff (" .. name .. ").")
+                reason = "missing (" .. buff .. ")"
+            end
+        end
+        why[#why + 1] = "added " .. cst.id .. " (" .. name .. (cst.weapon and ", weapon" or "") .. ") - " .. reason
     end
     return needs, why
 end
@@ -1023,6 +1182,34 @@ function ns.LayoutBuffs()
     end
 end
 
+-- A wide gold glow that pulses: hard to miss. The profession cooldown button and, since 1.8.4,
+-- reminders with need.readyGlow (the Soulstone when it's off cooldown).
+function ns.AddReadyGlow(b)
+    local g = CreateFrame("Frame", nil, b)
+    g:SetAllPoints()
+    g:SetFrameLevel((b:GetFrameLevel() or 1) + 3)
+    local outer = g:CreateTexture(nil, "OVERLAY")
+    outer:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    outer:SetBlendMode("ADD")
+    outer:SetVertexColor(1, 0.78, 0.1, 1)
+    outer:SetPoint("TOPLEFT", -18, 18)
+    outer:SetPoint("BOTTOMRIGHT", 18, -18)
+    local inner = g:CreateTexture(nil, "OVERLAY")
+    inner:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    inner:SetBlendMode("ADD")
+    inner:SetVertexColor(1, 1, 0.55, 1)
+    inner:SetPoint("TOPLEFT", -9, 9)
+    inner:SetPoint("BOTTOMRIGHT", 9, -9)
+    g:Hide()
+    local anim = g:CreateAnimationGroup()
+    anim:SetLooping("BOUNCE")
+    local fade = anim:CreateAnimation("Alpha")
+    fade:SetFromAlpha(1)
+    fade:SetToAlpha(0.15)
+    fade:SetDuration(0.5)
+    b.readyGlow, b.readyAnim = g, anim
+end
+
 function ns.ApplyReminderButton(b, need)
     b.spellID, b.itemID = need.spellID, need.itemID
     b.lowerRank, b.missingItem = need.lowerRank, need.missingItem
@@ -1058,17 +1245,37 @@ function ns.ApplyReminderButton(b, need)
     end
     b.center:SetText(need.center or "")
     local e = need.expiring
+    local c = need.cooldown -- { start, duration }: waiting on a cooldown (1.8.4: the Soulstone)
     if e then
+        b.cd:SetReverse(true) -- the bright part is the time left
         b.cd:SetCooldown(e.expires - e.duration, e.duration)
         b.cd:Show()
         b.warn:Show()
         b.warnAnim:Play()
         b.border:SetAlpha(0) -- not missing: no red glow
+    elseif c then
+        b.cd:SetReverse(false) -- the usual cooldown sweep, with its numbers
+        b.cd:SetCooldown(c.start, c.duration)
+        b.cd:Show()
+        b.warn:Hide()
+        b.warnAnim:Stop()
+        b.border:SetAlpha(0)
+        b.icon:SetDesaturated(true)
     else
         b.cd:Hide()
         b.warn:Hide()
         b.warnAnim:Stop()
-        b.border:SetAlpha(1)
+        b.border:SetAlpha(0) -- 1.8.4: no red "missing" glow on reminders any more
+    end
+    -- Ready (1.8.4): the pulsing gold glow of the profession cooldown button, not the red "missing" one
+    if need.readyGlow and not e and not c then
+        if not rawget(b, "readyGlow") then ns.AddReadyGlow(b) end
+        b.readyGlow:Show()
+        b.readyAnim:Play()
+        b.border:SetAlpha(0)
+    elseif rawget(b, "readyGlow") then
+        b.readyGlow:Hide()
+        b.readyAnim:Stop()
     end
     b.expiring = e
     b:Show()

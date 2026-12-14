@@ -75,6 +75,53 @@ end
 
 -- The buff an item gives (its use spell's name), cached; nil while the item isn't loaded yet
 local buffNames = {}
+---------------------------------------------------------------------------
+-- Consumables added by item ID (1.8.4): { id, weapon } in ns.db.consumables.custom, in the order added.
+-- weapon = true: an oil or stone (covered by a weapon enchant), else a buff item (covered by its buff).
+---------------------------------------------------------------------------
+ns.MAX_CUSTOM_CONSUMABLES = 4
+
+function ns.CustomConsumables()
+    local c = ns.db.consumables
+    c.custom = c.custom or {}
+    return c.custom
+end
+
+-- A guess: Consumable > Item Enhancement (class 0, subclass 6) goes on a weapon; else a buff item
+function ns.GuessWeaponItem(id)
+    local ok, _, _, _, _, _, classID, subClassID = pcall(C_Item.GetItemInfoInstant, id)
+    return ok and classID == 0 and subClassID == 6 or false
+end
+
+-- Returns true, or false and the reason (shown in red under the ID box)
+function ns.AddCustomConsumable(id)
+    id = tonumber(id)
+    if not id or id <= 0 or id % 1 ~= 0 then return false, "Type an item ID (a number)." end
+    local list = ns.CustomConsumables()
+    for _, c in ipairs(list) do if c.id == id then return false, "Already added." end end
+    for _, slot in ipairs(ns.CONSUMABLE_SLOTS) do
+        for _, item in ipairs(slot.items) do
+            if item == id then return false, "Already in " .. slot.label .. ": tick it above." end
+        end
+    end
+    if #list >= ns.MAX_CUSTOM_CONSUMABLES then return false, "The list is full (" .. ns.MAX_CUSTOM_CONSUMABLES .. ")." end
+    if C_Item.GetItemInfoInstant then
+        local ok, known = pcall(C_Item.GetItemInfoInstant, id)
+        if ok and not known then return false, "No item with ID " .. id .. "." end
+    end
+    if not C_Item.GetItemNameByID(id) and C_Item.RequestLoadItemDataByID then
+        pcall(C_Item.RequestLoadItemDataByID, id) -- the name arrives a moment later
+    end
+    list[#list + 1] = { id = id, weapon = ns.GuessWeaponItem(id) or nil }
+    ns.RequestBuffUpdate()
+    return true
+end
+
+function ns.RemoveCustomConsumable(index)
+    table.remove(ns.CustomConsumables(), index)
+    ns.RequestBuffUpdate()
+end
+
 function ns.ItemBuffName(itemID)
     if buffNames[itemID] then return buffNames[itemID] end
     local get = (C_Item and C_Item.GetItemSpell) or GetItemSpell

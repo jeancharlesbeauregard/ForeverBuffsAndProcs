@@ -42,7 +42,8 @@ local DEFAULTS = {
         cds = {},              -- [cooldownKey] = tracked or not
         cdButton = true,       -- an icon of its own (tradePos) while a tracked cooldown is ready
         cdButtonGlow = true,   -- ...with a big pulsing gold glow
-        sparkles = { quest = true, herbs = true, ore = true, objects = false }, -- loot sparkles (Sparkles.lua)
+        sparkles = { quest = true, herbs = true, ore = true, objects = false, -- loot sparkles (Sparkles.lua)
+            outline = true }, -- 1.8.4: the game's outline on the herb/ore/quest object instead of our star
     },
     flightPos = { x = 0, y = 260 },
     tradePos = { x = 0, y = -250 }, -- profession cooldown button (size: tradeSize, unset = buffSize)
@@ -78,13 +79,12 @@ local DEFAULTS = {
     },
     skyborne = {
         enabled = true,        -- Read Leyline / Skysight reminders at ley lines and convergences
-        topUp = 30,            -- also when the 1-hour buff has less than this many minutes left
-        sound = true,          -- sound when you arrive somewhere worth casting (Skyborne characters only)
+        sound = true,          -- sound once when Attuned / Charged runs out (Skyborne characters only; 1.8.4)
         soundKey = "buff_expire", -- which one, from ns.SOUNDS (1.8.3; Unsheath, like the buff warnings)
     },
     durability = {
         enabled = true,        -- repair reminder in the Supplies cluster
-        threshold = 30,        -- show when an equipped item is below this %
+        threshold = 50,        -- show when an equipped item is below this % (1.8.4: 50, was 30; yellow at 50, red at 25)
         instanceWarn = true,   -- warn on screen when entering a dungeon or raid below it
         partyWarn = true,      -- ...and when your party fills up to 5
         autoRepair = false,    -- repair everything at vendors who can (off by default)
@@ -94,6 +94,7 @@ local DEFAULTS = {
         enabled = true,        -- flask / elixir / potion reminders (Consumables tab)
         openWorld = false,     -- also outside dungeons and raids
         slots = {},            -- [slotKey] = true when ticked (all off by default)
+        custom = {},           -- added by item ID (1.8.4): { { id, weapon }, ... }; weapon = goes on the weapon
     },
     menuSkin = "auto",         -- look of the options and Positions windows (MenuSkins.lua)
     showProcs = true,          -- all proc alerts (Procs tab)
@@ -230,9 +231,21 @@ function ns.CheckWhatsNew()
     root.lastVersion = v
 end
 
+-- One-time changes to saved profiles
+local function Migrate(p)
+    -- 1.8.4: durability shows yellow at 50% and red at 25%, so the old default threshold (30%) would
+    -- hide the yellow stage: a profile still at 30 moves to 50, once
+    local d = p.durability
+    if d and not d.m184 then
+        if d.threshold == 30 then d.threshold = 50 end
+        d.m184 = true
+    end
+end
+
 local function ActivateProfile(name)
     if not root.profiles[name] then name = DEFAULT_PROFILE end
     root.profiles[name] = root.profiles[name] or {}
+    Migrate(root.profiles[name])
     CopyDefaults(DEFAULTS, root.profiles[name])
     if not charKey:find("?", 1, true) then -- never save a choice under an unknown name
         root.profileKeys[charKey] = name -- kept even for Default, so a character that chose Default stays there
@@ -1325,6 +1338,7 @@ function ns.Debug()
     end
     print("  tracking:", ns.DescribeTracking and ns.DescribeTracking() or "?")
     print("  flight:", ns.DescribeFlight(), "| cooldowns:", ns.DescribeTradeCooldowns())
+    print("  minimap button:", ns.DescribeMinimapButton())
     print("  profession cooldown button:", ns.DescribeTradeButton())
     if ns.DescribeLootSparkles then print("  loot sparkles:", ns.DescribeLootSparkles()) end
     local food, rested = ns.DescribeGeneral()

@@ -112,10 +112,12 @@ function ns.DurabilityState()
     return lowest, worn
 end
 
+-- 1.8.4: yellow at 50% or less, red at 25% or less (the icon's glow and the numbers)
+ns.DURABILITY_YELLOW, ns.DURABILITY_RED = 50, 25
 local function PctColor(pct)
     if pct <= 0 then return "|cffff2020" end
-    if pct <= 10 then return "|cffff4040" end
-    if pct < ns.db.durability.threshold then return "|cffffd100" end
+    if pct <= ns.DURABILITY_RED then return "|cffff4040" end
+    if pct <= ns.DURABILITY_YELLOW or pct < ns.db.durability.threshold then return "|cffffd100" end
     return "|cffffffff"
 end
 
@@ -131,7 +133,8 @@ local function DurabilityNeed(always)
     end
     return {
         info = true, texture = ns.REPAIR_ICON,
-        critical = lowest <= 10, -- red at 10% and below; plain (gold %) down to there
+        alert = (lowest <= ns.DURABILITY_RED and "red") or (lowest <= ns.DURABILITY_YELLOW and "yellow") or nil,
+        critical = lowest <= ns.DURABILITY_RED,
         center = PctColor(lowest) .. lowest .. "%|r",
         tip = #lines > 0 and ("Needs repair:\n" .. table.concat(lines, "\n")) or ("Lowest item: " .. lowest .. "%"),
     }, lowest .. "%" .. (#worn > 0 and (" (" .. #worn .. " below " .. d.threshold .. "%)") or "")
@@ -283,8 +286,8 @@ function ns.UpdateReagents()
         if i <= shown then
             ns.ApplyReminderButton(b, needs[i])
             if needs[i].countOk then b.count:SetTextColor(1, 1, 1) end -- plenty: white, low: gold, none: red
-            -- No red "missing" glow on counters: red only when critical (none left, gear at 10% or less)
-            ns.SetIconAlert(b, needs[i].critical or needs[i].count == 0)
+            -- Only durability glows (1.8.4): yellow at 50%, red at 25%. No red for none left (count in red).
+            ns.SetIconAlert(b, needs[i].alert)
         else
             b:Hide()
         end

@@ -95,17 +95,21 @@ ns.GATHER_TRACKING = { 2383, 2580 }
 -- hours = Forever's cooldown, only used as a fallback when the game doesn't report the cooldown
 --   (left out: the spell's base cooldown from the game is saved instead).
 -- default = false: tracked but off unless you turn it on (1-hour transmutes would glow all day).
+-- profession = the profession window it's crafted in (1.8.4): the button crafts it through the game's
+--   craft function, which needs that window open (crafts can't be cast by name in this client).
+--   skillLine = that profession's skill line ID (Alchemy 171, Tailoring 197, Leatherworking 165): the
+--   button opens the window itself when it isn't open.
 -- talent = true: a talent (Legacy tree): listed only while the spell is known right now, so
 --   respeccing out of it removes it (casting it before doesn't count as "learned").
 ns.TRADE_CDS = {
-    { key = "arcanite",  spell = 17187,   hours = 47, fallback = "Transmute: Arcanite" },
-    { key = "legionite", spell = 1317279, hours = 47, fallback = "Transmute: Legionite" },
-    { key = "essences",  spells = { 17559, 17560, 17561, 17562, 17563, 17564, 17565, 17566 }, hours = 23,
+    { key = "arcanite",  spell = 17187,   profession = "Alchemy", skillLine = 171, hours = 47, fallback = "Transmute: Arcanite" },
+    { key = "legionite", spell = 1317279, profession = "Alchemy", skillLine = 171, hours = 47, fallback = "Transmute: Legionite" },
+    { key = "essences",  spells = { 17559, 17560, 17561, 17562, 17563, 17564, 17565, 17566 }, profession = "Alchemy", skillLine = 171, hours = 23,
       label = "Essence transmutes" },
-    { key = "iron_gold",  spell = 11479, hours = 1, default = false, fallback = "Transmute: Iron to Gold" },
-    { key = "mithril_ts", spell = 11480, hours = 1, default = false, fallback = "Transmute: Mithril to Truesilver" },
-    { key = "mooncloth",  spell = 18560, hours = 95, fallback = "Mooncloth" },
-    { key = "rugged_hide", spell = 19566, hours = 71, fallback = "Cure Rugged Hide" },
+    { key = "iron_gold",  spell = 11479, profession = "Alchemy", skillLine = 171, hours = 1, default = false, fallback = "Transmute: Iron to Gold" },
+    { key = "mithril_ts", spell = 11480, profession = "Alchemy", skillLine = 171, hours = 1, default = false, fallback = "Transmute: Mithril to Truesilver" },
+    { key = "mooncloth",  spell = 18560, profession = "Tailoring", skillLine = 197, hours = 95, fallback = "Mooncloth" },
+    { key = "rugged_hide", spell = 19566, profession = "Leatherworking", skillLine = 165, hours = 71, fallback = "Cure Rugged Hide" },
     { key = "salt_shaker", item = 15846, hours = 71, fallback = "Salt Shaker" },
     -- Legacy talent (1.8.3): only while specced into it
     { key = "dedicated_study", spell = 1225469, talent = true, fallback = "Dedicated Study" },
@@ -579,7 +583,8 @@ ns.GROUP_BUFF_CLASSES = { "PALADIN", "PRIEST", "MAGE", "DRUID", "WARLOCK" }
 
 -- Warlock Soulstone in groups (Group buffs > Warlock, 1.8.2): keep your Soulstone on someone.
 -- Your stone on anyone counts; when it's missing (or running low), one icon in the buff row puts it
--- on the first of: the names you typed, a healer (role, else a healing class), yourself.
+-- on the first of: the names you typed, a healer (role, else a healing class), anyone who can resurrect
+-- (same classes, any role; 1.8.4), yourself (only when the group has none of those).
 --   buffs = the buff on the stoned player (any rank; spaces, hyphens and case ignored)
 --   items = soulstones, best first; itemWord = fallback (any bag item with this in its name)
 --   create = Create Soulstone ranks, best first (the best one you know makes a new stone)
@@ -588,7 +593,8 @@ ns.SOULSTONE = {
     items = { 16896, 16895, 16893, 16892, 5232 },      -- Major, Greater, Soulstone, Lesser, Minor
     itemWord = "Soulstone",
     create = { 20757, 20756, 20755, 20752, 693 },      -- Create Soulstone (Major ... Minor)
-    healers = { "PRIEST", "PALADIN", "SHAMAN", "DRUID" }, -- by class when nobody has the healer role
+    healers = { "PRIEST", "PALADIN", "SHAMAN", "DRUID" }, -- healing classes, who can also resurrect: by class
+                                                       -- when nobody has the healer role, then in any role
     icon = 136210,                                      -- Spell_Shadow_SoulGem
 }
 
@@ -676,19 +682,21 @@ ns.DURABILITY_SLOTS = { 1, 3, 5, 6, 7, 8, 9, 10, 16, 17, 18 }
 ns.REPAIR_ICON = 136241 -- Trade_BlackSmithing (anvil and hammer)
 
 --[[
-  SKYBORNE racials (Buffs > General): at a ley line (Alliance) or an elemental convergence (Horde),
-  one cast gives a 1-hour buff that makes the racial stronger. The reminder shows while you're at
-  one and the 1-hour buff is missing or has less than the top-up time left. Names, not IDs (new spells):
-    spells   the racial's name(s) in your spellbook
-    places   the buff that says you're at the spot
+  SKYBORNE racials (Buffs > Racials): at a ley line (Alliance) or an elemental convergence (Horde),
+  one cast gives a 1-hour buff that makes the racial stronger. The reminder (clickable, anywhere) shows
+  while that buff is missing; you click it once you're on the spot (1.8.4: the addon can't tell
+  where the spots are, so the at-the-spot check and the top-up time were removed).
+    spells   the racial's name(s) in your spellbook; ids = its spell ID(s), when known
     buffs    the 1-hour buff the cast gives there
+    where    "a leyline": the tooltip says "Click on <where> to cast <spell>"
 ]]
 ns.SKYBORNE = {
-    { key = "leyline", label = "Read Leyline at a ley line (Alliance)", spells = { "Read Leyline", "Read Ley Line" },
-      places = { "Leyline Convergence", "Ley Line Convergence" }, buffs = { "Attuned" },
+    -- Read Leyline: spell 1259705, Attuned for 1 hour when a leyline is nearby (confirmed in game, Dec 2026)
+    { key = "leyline", label = "Read Leyline (Alliance)", spells = { "Read Leyline", "Read Ley Line" }, ids = { 1259705 },
+      buffs = { "Attuned" }, where = "a leyline",
       what = "Attuned: Read Leyline gives 100% regeneration for an hour" },
-    { key = "skysight", label = "Skysight at an elemental convergence (Horde)", spells = { "Skysight" },
-      places = { "Elemental Convergence", "Elemental Confluence" }, buffs = { "Charged" },
+    { key = "skysight", label = "Skysight (Horde)", spells = { "Skysight" },
+      buffs = { "Charged" }, where = "an elemental convergence",
       what = "Charged: Skysight gives 30% speed for an hour", dismounts = true },
 }
 
@@ -712,6 +720,7 @@ ns.CONSUMABLE_TYPES = {
     { key = "potions", label = "Potions", col = 1 },
     { key = "other", label = "Other", col = 1 },
     { key = "elixirs", label = "Elixirs", col = 2 },
+    { key = "weapon", label = "Weapon", col = 2 }, -- oils and stones (1.8.4)
 }
 ns.CONSUMABLE_SLOTS = {
     { key = "flask", type = "flasks", label = "Flask", noun = "flask", note = "Titans, Distilled Wisdom, Supreme Power, Chromatic Resistance",
@@ -736,6 +745,21 @@ ns.CONSUMABLE_SLOTS = {
       items = { 8410, 8411, 8412, 8423, 8424 } },
     { key = "protection", type = "potions", label = "Protection potion", noun = "protection potion", note = "Greater Fire/Shadow/Nature/Frost/Arcane Protection, Free Action",
       items = { 13457, 13459, 13458, 13456, 13461, 6049, 5634 } },
+    -- Weapon oils and stones (1.8.4): temporary enchants on the main hand, not buffs on you. weapon = true:
+    -- covered while the main hand has any temporary enchant (one at a time per weapon); the click uses
+    -- the item, then applies it to the main hand (/use 16), like poisons. Best first.
+    { key = "wizard_oil", type = "weapon", weapon = true, label = "Wizard Oil", noun = "wizard oil",
+      note = "Brilliant, Wizard, Lesser and Minor Wizard Oil (spell power, on your main hand)",
+      items = { 20749, 20750, 20746, 20744 } },
+    { key = "mana_oil", type = "weapon", weapon = true, label = "Mana Oil", noun = "mana oil",
+      note = "Brilliant, Lesser and Minor Mana Oil (mana regeneration, on your main hand)",
+      items = { 20748, 20747, 20745 } },
+    { key = "sharpening", type = "weapon", weapon = true, label = "Sharpening Stone", noun = "sharpening stone",
+      note = "Elemental, Dense, Solid, Heavy, Coarse and Rough Sharpening Stone (bladed weapons, main hand)",
+      items = { 18262, 12404, 7964, 2871, 2863, 2862 } },
+    { key = "weightstone", type = "weapon", weapon = true, label = "Weightstone", noun = "weightstone",
+      note = "Dense, Solid, Heavy, Coarse and Rough Weightstone (blunt weapons, main hand)",
+      items = { 12643, 7965, 3241, 3240, 3239 } },
 }
 
 ---------------------------------------------------------------------------
@@ -754,6 +778,17 @@ ns.CREDITS = {
 
 -- What's New: newest first. Each version keeps a short list of plain-language notes.
 ns.CHANGELOG = {
+    { version = "1.8.4", notes = {
+        "Fix: the profession cooldown button now really crafts (Mooncloth, transmutes). It opens the profession window itself when needed.",
+        "Soulstone: goes on your healer, or anyone who can resurrect, never on you while one of them is in the group (it always went on you). Hidden while on cooldown, with a gold glow when it's ready.",
+        "Consumables: weapon oils and stones (Wizard Oil, Mana Oil, Sharpening Stone, Weightstone), for the main hand and an off-hand weapon.",
+        "Consumables: add any item by its ID (up to 4), a buff item or an oil.",
+        "Herbs and ore: the game outlines the node you're at (Utilities > Loot sparkles), and quest items keep their sparkles. Fix: no sparkle on herbs and ore.",
+        "Skyborne: a clickable Read Leyline / Skysight icon while Attuned / Charged is missing, and a sound when it runs out.",
+        "Durability glows yellow at 50% and red at 25% (warnings now from 50%). No more red glow on other icons.",
+        "Minimap button: slides along the sides of a square minimap (ElvUI).",
+        "Fix: mounted trinkets (Desert Rose, Carrot on a Stick) no longer flash when combat ends; they only show while you're mounted.",
+    } },
     { version = "1.8.3", notes = {
         "Dedicated Study (Legacy talent) is now a tracked profession cooldown, shown only while you're specced into it.",
         "Profession cooldowns moved to Cooldowns > Professions (from Utilities).",

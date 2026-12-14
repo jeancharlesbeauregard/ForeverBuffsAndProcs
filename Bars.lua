@@ -27,7 +27,7 @@ local STANDING_COLORS = { -- the game's FACTION_BAR_COLORS, used when the client
     { r = 0, g = 0.6, b = 0.1 }, { r = 0, g = 0.6, b = 0.1 },
 }
 local XP_COLOR = { 0, 0.4, 1 }          -- like ElvUI's XP bar
-local RESTED_COLOR = { 1, 0, 1, 0.25 }  -- rested part, behind the XP
+local RESTED_COLOR = { 1, 0.3, 1, 0.6 }  -- rested part, behind the XP (strong enough to see on the Blizzard texture)
 
 function ns.StandingLabel(n)
     local g = _G["FACTION_STANDING_LABEL" .. tostring(n)]

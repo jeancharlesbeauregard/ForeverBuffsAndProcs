@@ -65,8 +65,10 @@ function ns.SkinIconButton(b)
     end
     local minimal = ns.IsMinimal()
     s.edge:SetShown(minimal)
-    -- Supplies (1.1.1): a critical counter gets a red edge in Minimal (the red glow in Blizzard)
-    if b.critical then s.edge:SetColorTexture(0.9, 0.1, 0.1, 1) else s.edge:SetColorTexture(0, 0, 0, 1) end
+    -- Durability (1.8.4): a yellow or red edge in Minimal (the glow in Blizzard)
+    if b.alertLevel == "red" then s.edge:SetColorTexture(0.9, 0.1, 0.1, 1)
+    elseif b.alertLevel == "yellow" then s.edge:SetColorTexture(1, 0.82, 0, 1)
+    else s.edge:SetColorTexture(0, 0, 0, 1) end
     b.icon:ClearAllPoints()
     if minimal then
         b.icon:SetPoint("TOPLEFT", 1, -1)
@@ -82,12 +84,18 @@ function ns.SkinIconButton(b)
     SkinFont(b.center, 10)
 end
 
--- Supply counters (1.1.1): plain icons; red only when critical (durability at 10% or less, none left).
--- Blizzard style: the red glow and a red tint. Minimal: a red edge and the same tint.
-function ns.SetIconAlert(b, critical)
-    b.critical = critical and true or false
-    b.icon:SetVertexColor(1, critical and 0.45 or 1, critical and 0.45 or 1)
-    if type(b.border) == "table" then b.border:SetAlpha(critical and 1 or 0) end
+-- Supply counters: plain icons. Since 1.8.4 only durability glows: "yellow" at 50% or less, "red" at 25%
+-- or less (red also tints the icon). Blizzard style: the glow; Minimal: the edge. level = nil/false for
+-- none (true still means red).
+function ns.SetIconAlert(b, level)
+    if level == true then level = "red" end
+    b.alertLevel = level or nil
+    b.critical = level == "red"
+    b.icon:SetVertexColor(1, level == "red" and 0.45 or 1, level == "red" and 0.45 or 1)
+    if type(b.border) == "table" then
+        if level == "yellow" then b.border:SetVertexColor(1, 0.82, 0, 0.9) else b.border:SetVertexColor(1, 0.25, 0.25, 0.8) end
+        b.border:SetAlpha(level and 1 or 0)
+    end
     ns.SkinIconButton(b)
 end
 

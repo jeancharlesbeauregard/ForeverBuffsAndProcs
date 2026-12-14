@@ -46,7 +46,7 @@ for _, n in ipairs({ "Peacebloom", "Silverleaf", "Earthroot", "Mageroyal", "Bria
     "Khadgar's Whisker", "Wintersbite", "Firebloom", "Purple Lotus", "Arthas' Tears", "Sungrass", "Blindweed",
     "Ghost Mushroom", "Gromsblood", "Golden Sansam", "Dreamfoil", "Mountain Silversage", "Plaguebloom",
     "Icecap", "Black Lotus", "Bloodthistle" }) do ns.HERB_NAMES[n] = true end
-local ORE_ENDINGS = { "Vein$", "Deposit$" }
+local ORE_ENDINGS = { "Vein$", "Deposit$", "Lode$" }
 
 local function GetCV(name)
     local fn = (C_CVar and C_CVar.GetCVar) or GetCVar
@@ -83,7 +83,40 @@ local function Restore(name)
     end
 end
 
+-- The game's own outline, switched on only while the soft target is a wanted node (1.8.4), so the node
+-- is outlined in its real shape while quest items keep their sparkles the rest of the time (the quest
+-- sparkle needs the outline off). The values we replaced are kept in ns.root.outlinePrev until we put
+-- them back, so a logout while a node is outlined doesn't leave the outline on.
+local OUTLINE_ON = {
+    graphicsOutlineMode = "2",
+    OutlineEngineMode = "2",
+    raidGraphicsOutlineMode = "2",
+    RAIDOutlineEngineMode = "2",
+}
+
 local function Opts() return ns.db and ns.db.utilities.sparkles end
+
+local function NodeOutlineOn() return ns.root and ns.root.outlinePrev ~= nil end
+
+local function SetNodeOutline(on)
+    if InCombatLockdown() or on == NodeOutlineOn() then return end
+    if on then
+        local prev = {}
+        for name, value in pairs(OUTLINE_ON) do
+            local cur = GetCV(name)
+            if cur ~= nil then
+                prev[name] = cur
+                if cur ~= value then SetCV(name, value) end
+            end
+        end
+        ns.root.outlinePrev = prev
+    else
+        local prev = ns.root.outlinePrev
+        ns.root.outlinePrev = nil -- first, so the quest sparkle check sees the outline as ours no more
+        for name, value in pairs(prev or {}) do SetCV(name, value) end
+    end
+end
+
 local function AnyNodes()
     local o = Opts()
     return o and (o.herbs or o.ore or o.objects)
@@ -96,6 +129,7 @@ function ns.ApplyQuestSparkles()
     local o = Opts()
     if not o then return end
     ns.RunOutOfCombat("questsparkles", function()
+        if NodeOutlineOn() then return end -- put right when the node outline ends
         for name, value in pairs(QUEST_CVARS) do
             if o.quest then Apply(name, value) else Restore(name) end
         end
@@ -103,6 +137,7 @@ function ns.ApplyQuestSparkles()
 end
 
 local function QuestSparklesIntact()
+    if NodeOutlineOn() then return true end -- the outline is on for a node, on purpose
     for name, value in pairs(QUEST_CVARS) do
         local cur = GetCV(name)
         if cur ~= nil and cur ~= value then return false end
@@ -152,24 +187,40 @@ end
 
 -- Herb / ore / quest object, and whether the skill is too low, from the soft target's tooltip
 -- (the name lists are only a fallback)
+-- What the game tells us about the soft target: name, GUID, whether UnitExists says yes, tooltip lines.
+-- Herbs and ore are game objects, not units: UnitExists can say no for them while UnitName and
+-- UnitGUID still answer (1.8.4 fix: the UnitExists check alone meant no sparkle on any node).
+local function SoftInfo()
+    local function safe(fn, ...)
+        if not fn then return nil end
+        local ok, v = pcall(fn, ...)
+        if ok and not (ns.IsSecret and ns.IsSecret(v)) then return v end
+    end
+    local info = {
+        exists = safe(UnitExists, "softinteract"),
+        name = safe(UnitName, "softinteract"),
+        guid = safe(UnitGUID, "softinteract"),
+    }
+    if C_TooltipInfo and C_TooltipInfo.GetUnit then
+        local ok, d = pcall(C_TooltipInfo.GetUnit, "softinteract")
+        if ok and type(d) == "table" then info.lines = d.lines end
+    end
+    return info
+end
+
 function ns.ClassifySoftTarget()
-    if not (UnitExists and UnitExists("softinteract")) then return nil end
-    local name = UnitName and UnitName("softinteract")
-    if ns.IsSecret and ns.IsSecret(name) then return nil end
+    local info = SoftInfo()
+    local name = type(info.name) == "string" and info.name or nil
+    if not (info.exists or name or type(info.guid) == "string") then return nil end
     -- Herbs, ore and quest objects are game objects. NPCs (quest givers already have their "!" and "?",
     -- and Questie adds "0/1" lines to their tooltips) and players never get a sparkle.
-    local guid = UnitGUID and UnitGUID("softinteract")
-    if type(guid) == "string" and not (ns.IsSecret and ns.IsSecret(guid)) then
+    local guid = info.guid
+    if type(guid) == "string" then
         local what = guid:match("^(%a+)")
         if what and what ~= "GameObject" then return nil end
     end
     local kind, low
-    local data
-    if C_TooltipInfo and C_TooltipInfo.GetUnit then
-        local ok, d = pcall(C_TooltipInfo.GetUnit, "softinteract")
-        if ok then data = d end
-    end
-    for _, line in ipairs((data and data.lines) or {}) do
+    for _, line in ipairs(info.lines or {}) do
         local text = line.leftText
         if type(text) == "string" and not (ns.IsSecret and ns.IsSecret(text)) then
             local k = (text:find("Herbalism") and "herbs") or (text:find("Mining") and "ore")
@@ -206,7 +257,8 @@ local function PlaceSparkle()
     if not sparkle then return end
     local plate = SoftPlate()
     local o = Opts()
-    if not (plate and current.kind and o and o[current.kind]) then
+    -- With the outline on, the game outlines the node itself: no star on top
+    if not (plate and current.kind and o and o[current.kind]) or (o.outline and NodeOutlineOn()) then
         sparkle:Hide(); sparkle.spin:Stop(); sparkle.twinkle:Stop()
         return
     end
@@ -238,6 +290,7 @@ function ns.UpdateNodeSparkle()
             if cur ~= nil and cur ~= want then SetCV(name, want) end
         end
     end
+    SetNodeOutline(o.outline and want == "1" or false)
     PlaceSparkle()
 end
 
@@ -248,6 +301,7 @@ function ns.ApplyNodeSparkles()
             for name, value in pairs(NODE_CVARS) do Apply(name, value) end
             for _, name in ipairs(TARGET_CVARS) do Apply(name, "0") end
         else
+            SetNodeOutline(false)
             for name in pairs(NODE_CVARS) do Restore(name) end
             for _, name in ipairs(TARGET_CVARS) do Restore(name) end
         end
@@ -263,10 +317,25 @@ end
 function ns.DescribeLootSparkles()
     local o = Opts()
     if not o then return "not loaded" end
-    local kind = ns.ClassifySoftTarget()
-    return ("quest %s (outline off: %s), herbs %s, ore %s, quest objects %s; soft target: %s"):format(
+    local kind, low = ns.ClassifySoftTarget()
+    -- What the game reports for the soft target, so a node that doesn't sparkle shows where it stops
+    local info = SoftInfo()
+    local lines = {}
+    for i, line in ipairs(info.lines or {}) do
+        if i > 4 then break end
+        if type(line.leftText) == "string" and not (ns.IsSecret and ns.IsSecret(line.leftText)) then lines[#lines + 1] = line.leftText end
+    end
+    local target = (info.name or info.guid or info.exists) and ("%s [%s, exists %s, tooltip: %s]"):format(
+        tostring(info.name), tostring(type(info.guid) == "string" and info.guid:match("^(%a+)") or info.guid),
+        tostring(info.exists), #lines > 0 and table.concat(lines, " | ") or "none") or "nothing"
+    local cvars = {}
+    for _, n in ipairs({ "SoftTargetInteract", "SoftTargetNameplateInteract", "SoftTargetIconGameObject" }) do
+        cvars[#cvars + 1] = n .. "=" .. tostring(GetCV(n))
+    end
+    return ("quest %s (outline off: %s), herbs %s, ore %s, quest objects %s, outline nodes %s (now %s); soft target: %s -> %s%s, nameplate %s, sparkle %s; %s"):format(
         tostring(o.quest), tostring(QuestSparklesIntact()), tostring(o.herbs), tostring(o.ore), tostring(o.objects),
-        tostring(kind or "none"))
+        tostring(o.outline), NodeOutlineOn() and "on" or "off", target, tostring(kind or "not a node"), low and " (skill too low)" or "", SoftPlate() and "yes" or "no",
+        (sparkle and sparkle:IsShown()) and "shown" or "hidden", table.concat(cvars, ", "))
 end
 
 do
@@ -277,6 +346,8 @@ do
     f:SetScript("OnEvent", function(_, event, arg)
         if not Opts() then return end
         if event == "PLAYER_LOGIN" then
+            -- logged out while a node was outlined: put the outline settings back first
+            if ns.root.outlinePrev and not InCombatLockdown() then SetNodeOutline(false) end
             ns.ApplyLootSparkles()
         elseif event == "CVAR_UPDATE" then
             -- A graphics preset turned the outline back on: put it right about a second later

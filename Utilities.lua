@@ -473,11 +473,31 @@ end
 ---------------------------------------------------------------------------
 local mm
 
+-- Is the minimap square? (1.8.4) ElvUI and other square-minimap addons say so through the
+-- GetMinimapShape() global, the same one minimap button libraries read.
+function ns.MinimapIsSquare()
+    if not GetMinimapShape then return false end
+    local ok, shape = pcall(GetMinimapShape)
+    return ok and shape == "SQUARE"
+end
+
+-- On the minimap's edge at the saved angle: around the circle, or along the four sides (and into
+-- the corners) of a square minimap such as ElvUI's (1.8.4). Dragging sets the angle either way.
 local function PositionMinimapButton()
     local angle = math.rad(U().minimapAngle or 225)
-    local radius = (Minimap:GetWidth() / 2) + 5
+    local half = Minimap:GetWidth() / 2
+    local c, s = math.cos(angle), math.sin(angle)
+    local x, y
+    if ns.MinimapIsSquare() then
+        local edge = half + 2 -- just over the square's edge, like ElvUI's own buttons
+        local scale = edge / math.max(math.abs(c), math.abs(s))
+        x, y = c * scale, s * scale
+    else
+        local radius = half + 5
+        x, y = c * radius, s * radius
+    end
     mm:ClearAllPoints()
-    mm:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+    mm:SetPoint("CENTER", Minimap, "CENTER", x, y)
 end
 
 local function MinimapTooltip(self)
@@ -609,32 +629,95 @@ local function CastAction(entry)
     end
 end
 
--- A wide gold glow that pulses: hard to miss
-local function AddReadyGlow(b)
-    local g = CreateFrame("Frame", nil, b)
-    g:SetAllPoints()
-    g:SetFrameLevel((b:GetFrameLevel() or 1) + 3)
-    local outer = g:CreateTexture(nil, "OVERLAY")
-    outer:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-    outer:SetBlendMode("ADD")
-    outer:SetVertexColor(1, 0.78, 0.1, 1)
-    outer:SetPoint("TOPLEFT", -18, 18)
-    outer:SetPoint("BOTTOMRIGHT", 18, -18)
-    local inner = g:CreateTexture(nil, "OVERLAY")
-    inner:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-    inner:SetBlendMode("ADD")
-    inner:SetVertexColor(1, 1, 0.55, 1)
-    inner:SetPoint("TOPLEFT", -9, 9)
-    inner:SetPoint("BOTTOMRIGHT", 9, -9)
-    g:Hide()
-    local anim = g:CreateAnimationGroup()
-    anim:SetLooping("BOUNCE")
-    local fade = anim:CreateAnimation("Alpha")
-    fade:SetFromAlpha(1)
-    fade:SetToAlpha(0.15)
-    fade:SetDuration(0.5)
-    b.readyGlow, b.readyAnim = g, anim
+local AddReadyGlow = function(b) return ns.AddReadyGlow(b) end -- moved to Buffs.lua (1.8.4), shared
+
+-- Crafting (1.8.4 fix): in this client a profession craft can't be cast by name ("/cast Mooncloth", or
+-- the secure button's spell action, both did nothing, even at a Moonwell with the window open). The
+-- game crafts through C_TradeSkillUI.CraftRecipe, like the window's Create button, which needs the
+-- profession window open. So a craft's click runs that from the button's OnClick (a real mouse click).
+local craftID, readyEntry -- the craft the button makes now (nil = the secure action does it), and its entry
+function ns.CraftIDForTest() return craftID end
+
+function ns.CanCraftRecipes()
+    return C_TradeSkillUI ~= nil and C_TradeSkillUI.CraftRecipe ~= nil
 end
+
+-- Is this entry's profession window open and loaded? (true / false, or nil when the game can't tell)
+local function WindowReady(entry)
+    local T = C_TradeSkillUI
+    if T.IsTradeSkillReady then
+        local ok, ready = pcall(T.IsTradeSkillReady)
+        if ok and ready == false then return false end
+    end
+    if entry and entry.skillLine and T.GetTradeSkillLine then
+        local ok, line = pcall(T.GetTradeSkillLine)
+        if ok and type(line) == "number" and line ~= entry.skillLine then return false end -- another profession
+    end
+    return true
+end
+
+local function DoCraft(id, entry)
+    local name = entry and ns.TradeCDName(entry) or tostring(id)
+    local ok, err = pcall(C_TradeSkillUI.CraftRecipe, id, 1)
+    if not ok then
+        ns.Print(("Couldn't make %s: %s"):format(name, tostring(err)))
+        return false
+    end
+    return true
+end
+
+-- Opening the window itself (1.8.4): when it isn't open, the click opens it (C_TradeSkillUI.OpenTradeSkill)
+-- and the craft follows as soon as it has loaded (the events below, or a short poll). If the game
+-- won't let that later craft through, the chat line asks for one more click.
+local PENDING_FOR = 6 -- seconds the opened window has to load
+local pending -- { id, entry, until }
+local function TryPending()
+    if not pending then return end
+    if GetTime() > pending.untilT then
+        ns.Print(("Your %s window didn't open in time: click again to make %s."):format(pending.entry.profession, ns.TradeCDName(pending.entry)))
+        pending = nil
+        return
+    end
+    if InCombatLockdown() or not WindowReady(pending.entry) then return false end
+    local p = pending
+    pending = nil
+    if not DoCraft(p.id, p.entry) then
+        ns.Print(("Your %s window is open: click again to make %s."):format(p.entry.profession, ns.TradeCDName(p.entry)))
+    end
+    return true
+end
+do
+    local f = CreateFrame("Frame")
+    for _, e in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_DATA_SOURCE_CHANGED" }) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    f:SetScript("OnEvent", TryPending)
+end
+local function Poll()
+    if not pending then return end
+    if TryPending() == false and pending then C_Timer.After(0.5, Poll) end
+end
+
+function ns.CraftTradeCD(id, entry)
+    if not (id and ns.CanCraftRecipes()) or InCombatLockdown() then return false end
+    local T = C_TradeSkillUI
+    local name = entry and ns.TradeCDName(entry) or tostring(id)
+    local prof = entry and entry.profession or "profession"
+    if not WindowReady(entry) then
+        if entry and entry.skillLine and T.OpenTradeSkill then
+            local ok = pcall(T.OpenTradeSkill, entry.skillLine)
+            if ok then
+                pending = { id = id, entry = entry, untilT = GetTime() + PENDING_FOR }
+                C_Timer.After(0.5, Poll)
+                return true
+            end
+        end
+        ns.Print(("Open your %s window, then click again to make %s."):format(prof, name))
+        return false
+    end
+    return DoCraft(id, entry)
+end
+function ns.TradeCraftPending() return pending end
 
 function ns.UpdateTradeButton()
     if not cdButton or not ns.db then return end
@@ -657,10 +740,14 @@ function ns.UpdateTradeButton()
             local macro, spellID, itemID, spell = CastAction(e)
             local others = {}
             for i = 2, #ready do others[#others + 1] = ns.TradeCDName(ready[i]) end
-            local tip = (macro or spell) and ("Ready! Click to make it now.") or "Ready! Open your profession to make it."
+            local craft = spell and e.profession and ns.CanCraftRecipes() and spellID or nil
+            local tip = craft and ("Ready! Click to make it (opens your " .. e.profession .. " window).")
+                or (macro or spell) and ("Ready! Click to make it now.") or "Ready! Open your profession to make it."
             if #others > 0 then tip = tip .. "\nAlso ready: " .. table.concat(others, ", ") end
+            if craft then spell = nil end -- crafted from OnClick, not by the secure spell action
             need = {
-                macro = macro, spell = spell, info = (not macro and not spell) or nil, spellID = spellID, itemID = itemID,
+                macro = macro, spell = spell, info = (not macro and not spell and not craft) or nil, spellID = (not craft) and spellID or nil,
+                itemID = itemID,
                 texture = ns.TradeCDIcon(e) or ns.MINIMAP_ICON,
                 count = #ready > 1 and #ready or nil,
                 label = "|cff55ff55Ready|r", tip = tip, key = "trade_" .. e.key,
@@ -669,13 +756,29 @@ function ns.UpdateTradeButton()
             need = { info = true, texture = ns.MINIMAP_ICON, tip = "Profession cooldowns (shows when one is ready)" }
         end
         ns.ApplyReminderButton(cdButton, need)
+        craftID = e and e.profession and ns.CanCraftRecipes() and (select(2, CastAction(e))) or nil
+        if craftID then cdButton:SetAttribute("type", nil) end
         cdButton.border:SetAlpha(0) -- not "missing": the gold glow says ready
         cdButton.icon:SetDesaturated(not e)
         cdButton.readyEntry = e
+        readyEntry = e
         local glow = e and U().cdButtonGlow
         cdButton.readyGlow:SetShown(glow and true or false)
         if glow then cdButton.readyAnim:Play() else cdButton.readyAnim:Stop() end
     end)
+end
+
+-- For /fbp debug (1.8.4): is the minimap button there, shown, and where?
+function ns.DescribeMinimapButton()
+    if not mm then return "not created (an error at login? see the line above it in your error log)" end
+    local parent = mm:GetParent()
+    local pname = parent and parent.GetName and parent:GetName() or "?"
+    local x, y = mm:GetCenter()
+    return ("setting %s, %s, %s minimap, parent %s (%s), angle %d, at %s"):format(
+        tostring(U().minimap), mm:IsShown() and "shown" or "hidden", ns.MinimapIsSquare() and "square" or "round", tostring(pname),
+        parent and parent.IsShown and (parent:IsShown() and "shown" or "hidden") or "?",
+        math.floor(U().minimapAngle or 225),
+        x and ("%d, %d"):format(math.floor(x), math.floor(y)) or "nowhere")
 end
 
 function ns.DescribeTradeButton()
@@ -684,8 +787,11 @@ function ns.DescribeTradeButton()
     if #ready == 0 then return "hidden (nothing ready)" end
     local names = {}
     for _, e in ipairs(ready) do names[#names + 1] = ns.TradeCDName(e) end
-    local macro, _, _, spell = CastAction(ready[1])
-    local click = spell and (" (click casts " .. spell .. ")") or macro and (" (click: " .. macro .. ")") or " (no click: spell not found)"
+    local macro, spellID, _, spell = CastAction(ready[1])
+    local e = ready[1]
+    local click = (spell and e.profession and ns.CanCraftRecipes()) and (" (click crafts " .. spell .. ", recipe " .. tostring(spellID)
+            .. "; opens the " .. e.profession .. " window if needed)")
+        or spell and (" (click casts " .. spell .. ")") or macro and (" (click: " .. macro .. ")") or " (no click: spell not found)"
     return "SHOW " .. table.concat(names, ", ") .. click
 end
 
@@ -708,6 +814,9 @@ function ns.InitUtilities()
     AddReadyGlow(cdButton)
     ns.tradeButtons = { cdButton }
     ns.tradeCDButton = cdButton
+    cdButton:HookScript("OnClick", function(self)
+        if craftID then ns.CraftTradeCD(craftID, readyEntry) end
+    end)
     if ns.SkinIconButton then ns.SkinIconButton(cdButton) end
     if RegisterStateDriver then RegisterStateDriver(ns.tradeAnchor, "visibility", "[combat][@player,dead] hide; show") end
     ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
