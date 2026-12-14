@@ -199,6 +199,9 @@ ns.COOLDOWNS = {
         { key = "barkskin", spell = 22812, cd = 60 }, { key = "tranquility", spell = 740, cd = 300 }, { key = "swiftmend", spell = 18562, cd = 15 },
         { key = "bash", spell = 5211, cd = 60 }, { key = "feral_charge", spell = 16979, cd = 15 },
         { key = "dash", spell = 1850, cd = 300 }, { key = "frenzied_regeneration", spell = 22842, cd = 180 }, { key = "tigers_fury", spell = 5217, cd = 30 },
+        -- Shifting Power: Forever's Feral talent (replaces Tiger's Fury), 40 Energy for mana; 16 s (8 with Improved
+        -- Shifting Power). Spell 1322605 (from the author, Dec 2026); the name is the fallback
+        { key = "shifting_power", spell = 1322605, cd = 16, name = "Shifting Power" },
         { key = "enrage", spell = 5229, cd = 60 }, { key = "challenging_roar", spell = 5209, cd = 600 }, { key = "growl", spell = 6795, cd = 8 },
     },
     RACIALS = { -- Forever's active racials (Find Treasure is a tracking toggle; Read Leyline and Skysight
@@ -778,6 +781,11 @@ ns.CREDITS = {
 
 -- What's New: newest first. Each version keeps a short list of plain-language notes.
 ns.CHANGELOG = {
+    { version = "1.8.5", notes = {
+        "Cooldowns > Druid: Shifting Power (Feral talent), shown only when you have the talent.",
+        "Fix: weapon oils and stones were never reminded while a Firestone or Spellstone was on the weapon. In Forever they go on together, so the stone no longer counts as the oil.",
+        "Fix: an oil's running-out warning used the stone's time when both were on the weapon.",
+    } },
     { version = "1.8.4", notes = {
         "Fix: the profession cooldown button now really crafts (Mooncloth, transmutes). It opens the profession window itself when needed.",
         "Soulstone: goes on your healer, or anyone who can resurrect, never on you while one of them is in the group (it always went on you). Hidden while on cooldown, with a gold glow when it's ready.",
@@ -788,6 +796,7 @@ ns.CHANGELOG = {
         "Durability glows yellow at 50% and red at 25% (warnings now from 50%). No more red glow on other icons.",
         "Minimap button: slides along the sides of a square minimap (ElvUI).",
         "Fix: mounted trinkets (Desert Rose, Carrot on a Stick) no longer flash when combat ends; they only show while you're mounted.",
+        "Fix: rested XP on the XP bar was too faint to see with the Blizzard look; it's now a stronger pink.",
     } },
     { version = "1.8.3", notes = {
         "Dedicated Study (Legacy talent) is now a tracked profession cooldown, shown only while you're specced into it.",

@@ -116,15 +116,18 @@ end
 -- Weapon enchants (poisons, imbues, stones): the game gives the time left but not the full length,
 -- so the longest time left seen since it was applied stands in for it.
 local weaponFull = {}
-local function WeaponTimes(hand)
-    local ms
+-- notImbue: only enchants that aren't imbues (oils and stones: a Warlock stone sits beside them in Forever)
+local function WeaponTimes(hand, notImbue)
+    local ms, listed
     if C_Item and C_Item.GetWeaponEnchantInfo then
         for _, e in ipairs(C_Item.GetWeaponEnchantInfo(hand == "off" and 1 or 0) or {}) do
+            listed = true
             local v = e.expiration or e.expirationTime or e.timeLeft
-            if e.hasEnchant ~= false and type(v) == "number" and not ns.IsSecret(v) then ms = v break end
+            if e.hasEnchant ~= false and type(v) == "number" and not ns.IsSecret(v)
+                and not (notImbue and e.enchantType == IMBUE_TYPE) then ms = v break end
         end
     end
-    if not ms and GetWeaponEnchantInfo then
+    if not ms and not (notImbue and listed) and GetWeaponEnchantInfo then
         local ok, hasMain, mainMs, _, _, hasOff, offMs = pcall(GetWeaponEnchantInfo)
         if ok then
             if hand == "off" then ms = hasOff and offMs or nil else ms = hasMain and mainMs or nil end
@@ -573,12 +576,13 @@ local function InDungeonOrRaid()
     return inInstance and (kind == "party" or kind == "raid") or false
 end
 
--- Any temporary enchant on a weapon (oil, stone, poison, imbue): only one fits, so any of them covers
--- an oil or stone slot (1.8.4)
+-- Any temporary enchant on a weapon but an imbue (oil, stone, poison) covers an oil or stone slot (1.8.4).
+-- Imbues (Firestone, Spellstone, Shaman imbues) sit beside an oil in Forever, so they don't count.
 local function HasWeaponEnchantAny(hand)
     if C_Item and C_Item.GetWeaponEnchantInfo then
+        -- Imbues don't count: in Forever a Firestone or Spellstone (an imbue) goes on beside an oil or stone
         for _, e in ipairs(C_Item.GetWeaponEnchantInfo(hand == "off" and 1 or 0) or {}) do
-            if e.hasEnchant ~= false then return true end
+            if e.hasEnchant ~= false and e.enchantType ~= IMBUE_TYPE then return true end
         end
         return false
     elseif GetWeaponEnchantInfo then
@@ -636,7 +640,7 @@ local function ConsumableSlotNeeds(auraMap)
                             local where = hand == "main" and "main hand" or "off hand"
                             local hneed = { key = "slot_" .. slot.key .. (hand == "off" and "_off" or ""), texture = need.texture }
                             if HasWeaponEnchantAny(hand) then
-                                local expires, duration = WeaponTimes(hand)
+                                local expires, duration = WeaponTimes(hand, true)
                                 if expires and MarkExpiring(hneed, expires, duration, "Your weapon enchant") then
                                     hneed.tip = "Your " .. where .. " enchant runs out in " .. ns.FormatLeft(hneed.expiring.left) .. "."
                                     needs[#needs + 1] = WeaponConsumable(slot, hneed, hand)
@@ -708,7 +712,7 @@ local function ConsumableSlotNeeds(auraMap)
                         local where = hand .. " hand"
                         if HasWeaponEnchantAny(hand) then
                             local probe = {}
-                            local expires, duration = WeaponTimes(hand)
+                            local expires, duration = WeaponTimes(hand, true)
                             if expires and MarkExpiring(probe, expires, duration, "Your weapon enchant") then
                                 local n = Need("Your " .. where .. " enchant runs out in " .. ns.FormatLeft(probe.expiring.left) .. ".", hand)
                                 n.expiring = probe.expiring
